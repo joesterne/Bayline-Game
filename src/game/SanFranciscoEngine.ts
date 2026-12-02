@@ -6,6 +6,7 @@ import {
   advanceToNextDayMissions,
   applyCrimeHeat,
   applyDamage,
+  awardCareerXp,
   checkSpatialMissionProgress,
   recordMissionAction,
   TECH_COMPANIES,
@@ -38,6 +39,7 @@ import { createProceduralTextures, ProceduralTexturePack } from './textures';
 import {
   CompanyId,
   EconomyState,
+  FloatingDamageNumber,
   GamePhase,
   GuardArchetype,
   HitMarkerKind,
@@ -45,7 +47,9 @@ import {
   HudSnapshot,
   InteractPrompt,
   MinimapActor,
+  NpcChatTarget,
   NpcDialogueLine,
+  PhotoModeSettings,
   VehicleModelId,
   WeaponId,
   WeatherState,
@@ -57,6 +61,15 @@ import {
   resetCombatPhysicsState,
   stepCombatPhysics,
 } from './combatPhysics';
+import {
+  buildHudDamageNumber,
+  computeSpeedLinesIntensity,
+  DEFAULT_PHOTO_MODE,
+  getPhotoFilterCss,
+  stepVehicleDrift,
+  stepWorldDamageEvents,
+  WorldDamageEvent,
+} from './combatFeedback';
 import {
   DialogueCandidate,
   findNearestDialogueNpc,
@@ -89,6 +102,7 @@ import {
   TrafficObstacle,
   TrafficSpawnPlacement,
 } from './traffic';
+import { computeDistrictSoundscapeProfile } from './soundscape';
 
 // Pre-allocated scratch math objects (Zero GC inside render loop)
 const _v1 = new THREE.Vector3();
@@ -98,6 +112,7 @@ const _mat4 = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
 const _scale = new THREE.Vector3();
 const _color = new THREE.Color();
+const _projVec = new THREE.Vector3();
 
 interface VehicleEntity {
   id: string;
@@ -112,6 +127,10 @@ interface VehicleEntity {
   z: number;
   yaw: number;
   speed: number;
+  lateralVel: number;
+  driftYawOffset: number;
+  driftIntensity: number;
+  skidDistanceAccum: number;
   cruiseSpeed: number;
   topSpeed: number;
   acceleration: number;
@@ -237,11 +256,22 @@ export interface EngineCallbacks {
   onRestAtProperty: () => void;
   onToggleInventory: () => void;
   onTogglePhone: () => void;
+  onOpenNpcChat: (target: NpcChatTarget) => void;
   onTogglePause: () => void;
   onPlayerDefeated: () => void;
 }
 
+interface SkidMarkSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  alpha: number;
+}
+
 const MAX_PARTICLES = 180;
+const MAX_SKID_MARKS = 260;
 const RAIN_COUNT = 420;
 
 export class SanFranciscoEngine {
@@ -319,27 +349,42 @@ export class SanFranciscoEngine {
   private lastDialogueWantedLevel = 0;
   private dialogueCandidates: DialogueCandidate[] = [];
 
-  // Combat Hit-Marker HUD feedback state
+  // Combat Hit-Marker & Floating Damage HUD feedback state
   private activeHitMarker: HitMarkerState | null = null;
   private hitMarkerTimer = 0;
   private hitMarkerDuration = 0.28;
   private nextHitMarkerId = 1;
+  private damageEvents: WorldDamageEvent[] = [];
+  private nextDamageId = 1;
 
-  // Pooled particles & tracers
+  // Pooled particles, tire skid marks, tracers & dynamic muzzle flash rig
   private particleMesh!: THREE.InstancedMesh;
   private particles: ParticleSlot[] = [];
   private particleCursor = 0;
+  private skidMesh!: THREE.InstancedMesh;
+  private skidMarks: SkidMarkSlot[] = [];
+  private skidCursor = 0;
+  private muzzleFlashGroup!: THREE.Group;
+  private muzzleFlashMat!: THREE.MeshBasicMaterial;
+  private muzzleLight!: THREE.PointLight;
+  private muzzleFlashTimer = 0;
   private tracers: TracerBeam[] = [];
 
-  // Camera & Feel (camYaw = 0 means camera sits at +Z behind player looking -Z north)
+  // Camera, Feel & Photo Mode (camYaw = 0 means camera sits at +Z behind player looking -Z north)
   private camYaw = 0;
   private camPitch = 0.14;
   private camPos = new THREE.Vector3();
   private camLook = new THREE.Vector3();
   private titleAngle = -0.35;
   private trauma = 0;
+  private fovPunch = 0;
   private hitstopTimer = 0;
   private raycaster = new THREE.Raycaster();
+  private photoMode: PhotoModeSettings = { ...DEFAULT_PHOTO_MODE };
+  private photoCamPos = new THREE.Vector3();
+  private photoCamYaw = 0;
+  private photoCamPitch = 0.14;
+  private pendingDriftAccum = 0;
 
   // Simulation lifecycle
   private phase: GamePhase = 'title';
@@ -430,6 +475,8 @@ export class SanFranciscoEngine {
     this.buildGuardsAndPedestrians();
     this.buildPolicePatrols();
     this.buildParticlePool();
+    this.buildSkidMarkPool();
+    this.buildMuzzleFlashRig();
     this.buildRainSystem();
 
     if (!this.isSoftwareGl) {
@@ -900,6 +947,10 @@ export class SanFranciscoEngine {
       z: spec.z,
       yaw: spec.yaw,
       speed: spec.isTraffic ? cruiseSpeed : 0,
+      lateralVel: 0,
+      driftYawOffset: 0,
+      driftIntensity: 0,
+      skidDistanceAccum: 0,
       cruiseSpeed,
       topSpeed: spec.topSpeed,
       acceleration: spec.acceleration,
@@ -939,10 +990,10 @@ export class SanFranciscoEngine {
     for (const gs of guardSpecs) {
       const palette =
         gs.archetype === 'juggernaut'
-          ? { jacket: 0x27272a, pants: 0x18181b, accent: 0xef4444, scale: 1.15, hp: 145, speed: 4.5, weapon: 'emp' as WeaponId }
+          ? { jacket: 0x27272a, pants: 0x18181b, accent: 0xef4444, scale: 1.15, hp: 135, speed: 4.5, weapon: 'emp' as WeaponId }
           : gs.archetype === 'marksman'
-            ? { jacket: 0x1e3a5f, pants: 0x1e293b, accent: 0x38bdf8, scale: 1.0, hp: 85, speed: 5.2, weapon: 'carbine' as WeaponId }
-            : { jacket: 0x1f2937, pants: 0x111827, accent: 0xf59e0b, scale: 1.0, hp: 95, speed: 6.1, weapon: 'taser' as WeaponId };
+            ? { jacket: 0x1e3a5f, pants: 0x1e293b, accent: 0x38bdf8, scale: 1.0, hp: 75, speed: 5.2, weapon: 'carbine' as WeaponId }
+            : { jacket: 0x1f2937, pants: 0x111827, accent: 0xf59e0b, scale: 1.0, hp: 85, speed: 6.1, weapon: 'taser' as WeaponId };
 
       const rig = createHumanRig({
         jacketHex: palette.jacket,
@@ -1118,8 +1169,8 @@ export class SanFranciscoEngine {
         yaw: 0,
         vx: 0,
         vz: 0,
-        hp: heavySwat ? 120 : 88,
-        maxHp: heavySwat ? 120 : 88,
+        hp: heavySwat ? 115 : 82,
+        maxHp: heavySwat ? 115 : 82,
         baseSpeed: heavySwat ? 5.6 : 6.2,
         gaitPhase: Math.random() * Math.PI * 2,
         state: 'chase',
@@ -1158,6 +1209,136 @@ export class SanFranciscoEngine {
     }
     this.particleMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.particleMesh);
+  }
+
+  private buildSkidMarkPool(): void {
+    const geo = new THREE.PlaneGeometry(0.32, 0.92);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x090b0f,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    this.skidMesh = new THREE.InstancedMesh(geo, mat, MAX_SKID_MARKS);
+    this.skidMesh.frustumCulled = false;
+
+    for (let i = 0; i < MAX_SKID_MARKS; i++) {
+      this.skidMarks.push({ active: false, x: 0, y: -100, z: 0, yaw: 0, alpha: 0 });
+      _mat4.makeScale(0, 0, 0);
+      this.skidMesh.setMatrixAt(i, _mat4);
+    }
+    this.skidMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.skidMesh);
+  }
+
+  private buildMuzzleFlashRig(): void {
+    this.muzzleFlashGroup = new THREE.Group();
+    this.muzzleFlashMat = new THREE.MeshBasicMaterial({
+      color: 0xffd166,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
+    const bladeGeo = new THREE.PlaneGeometry(0.46, 0.22);
+    const b1 = new THREE.Mesh(bladeGeo, this.muzzleFlashMat);
+    const b2 = new THREE.Mesh(bladeGeo, this.muzzleFlashMat);
+    b2.rotation.x = Math.PI / 2;
+    const b3 = new THREE.Mesh(bladeGeo, this.muzzleFlashMat);
+    b3.rotation.y = Math.PI / 2;
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), this.muzzleFlashMat);
+
+    this.muzzleLight = new THREE.PointLight(0xfbbf24, 0, 12);
+    this.muzzleFlashGroup.add(b1, b2, b3, core, this.muzzleLight);
+    this.muzzleFlashGroup.visible = false;
+    this.scene.add(this.muzzleFlashGroup);
+  }
+
+  private stampTireSkidMarks(v: VehicleEntity, intensity: number): void {
+    const effectiveYaw = v.yaw + v.driftYawOffset;
+    const sinY = Math.sin(effectiveYaw);
+    const cosY = Math.cos(effectiveYaw);
+    // Rear axle center (~1.3m behind center, track half-width ~0.78m)
+    const rearX = v.x - sinY * 1.28;
+    const rearZ = v.z - cosY * 1.28;
+    const rightX = cosY * 0.78;
+    const rightZ = -sinY * 0.78;
+
+    const offsets: [number, number][] = [
+      [rearX - rightX, rearZ - rightZ],
+      [rearX + rightX, rearZ + rightZ],
+    ];
+    const yScale = 0.7 + Math.min(0.6, intensity * 0.65);
+
+    for (const [sx, sz] of offsets) {
+      const slot = this.skidMarks[this.skidCursor];
+      this.skidCursor = (this.skidCursor + 1) % MAX_SKID_MARKS;
+      slot.active = true;
+      slot.x = sx;
+      slot.y = groundHeightAt(sx, sz) + 0.095;
+      slot.z = sz;
+      slot.yaw = effectiveYaw;
+      slot.alpha = Math.max(0.35, Math.min(1, intensity));
+
+      _quat.setFromAxisAngle(_v1.set(0, 1, 0), slot.yaw);
+      _scale.set(0.9 + intensity * 0.25, 1, yScale);
+      _mat4.compose(_v2.set(slot.x, slot.y, slot.z), _quat, _scale);
+      const idx = (this.skidCursor + MAX_SKID_MARKS - 1) % MAX_SKID_MARKS;
+      this.skidMesh.setMatrixAt(idx, _mat4);
+    }
+    this.skidMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private clearSkidMarks(): void {
+    _mat4.makeScale(0, 0, 0);
+    for (let i = 0; i < MAX_SKID_MARKS; i++) {
+      this.skidMarks[i].active = false;
+      this.skidMesh.setMatrixAt(i, _mat4);
+    }
+    this.skidMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private triggerMuzzleFlash(x: number, y: number, z: number, yaw: number, colorHex: number, scale = 1.0): void {
+    this.muzzleFlashGroup.position.set(x, y, z);
+    this.muzzleFlashGroup.rotation.set(0, yaw, Math.random() * Math.PI);
+    this.muzzleFlashGroup.scale.setScalar(scale);
+    this.muzzleFlashMat.color.setHex(colorHex);
+    this.muzzleFlashMat.opacity = 0.96;
+    this.muzzleLight.color.setHex(colorHex);
+    this.muzzleLight.intensity = 4.2 * scale;
+    this.muzzleFlashGroup.visible = true;
+    this.muzzleFlashTimer = 0.068;
+  }
+
+  private spawnDamageNumber(
+    amount: number,
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+    kind: HitMarkerKind,
+    isCrit: boolean,
+  ): void {
+    const jitterX = (Math.random() - 0.5) * 0.45;
+    this.damageEvents.push({
+      id: this.nextDamageId++,
+      amount,
+      worldX: worldX + jitterX,
+      worldY,
+      worldZ,
+      life: 0.72,
+      maxLife: 0.72,
+      kind,
+      isCrit,
+    });
+    if (this.damageEvents.length > 18) {
+      this.damageEvents.shift();
+    }
   }
 
   private buildRainSystem(): void {
@@ -1343,6 +1524,53 @@ export class SanFranciscoEngine {
     return this.weatherState;
   }
 
+  public togglePhotoMode(): boolean {
+    if (this.phase !== 'playing') return this.photoMode.active;
+    const nextActive = !this.photoMode.active;
+    if (nextActive) {
+      this.photoCamPos.copy(this.camera.position);
+      this.photoCamYaw = this.camYaw;
+      this.photoCamPitch = this.camPitch;
+      this.photoMode = { ...this.photoMode, active: true };
+      this.keysHeld.clear();
+      this.keysJustPressed.clear();
+      this.mouseFireHeld = false;
+    } else {
+      this.photoMode = { ...this.photoMode, active: false, hideHud: false };
+      this.renderer.domElement.style.filter = 'none';
+      this.camera.rotation.z = 0;
+      this.camera.fov = 60;
+      this.camera.updateProjectionMatrix();
+    }
+    this.hudSyncAccum = 0.2;
+    gameAudio.playUiClick();
+    return this.photoMode.active;
+  }
+
+  public updatePhotoMode(patch: Partial<PhotoModeSettings>): void {
+    this.photoMode = {
+      ...this.photoMode,
+      ...patch,
+      fov: THREE.MathUtils.clamp(patch.fov ?? this.photoMode.fov, 30, 95),
+      rollDeg: THREE.MathUtils.clamp(patch.rollDeg ?? this.photoMode.rollDeg, -20, 20),
+    };
+    if (!this.photoMode.active) {
+      this.renderer.domElement.style.filter = 'none';
+    } else {
+      this.renderer.domElement.style.filter = getPhotoFilterCss(this.photoMode.filter);
+    }
+    this.hudSyncAccum = 0.2;
+  }
+
+  public capturePhotoDataUrl(): string | null {
+    try {
+      this.postFx.render();
+      return this.renderer.domElement.toDataURL('image/png');
+    } catch {
+      return null;
+    }
+  }
+
   public resetRun(): void {
     if (this.activeVehicle) {
       this.activeVehicle = null;
@@ -1391,6 +1619,15 @@ export class SanFranciscoEngine {
     this.lastDialogueWantedLevel = 0;
     this.activeHitMarker = null;
     this.hitMarkerTimer = 0;
+    this.damageEvents = [];
+    this.fovPunch = 0;
+    this.pendingDriftAccum = 0;
+    this.muzzleFlashTimer = 0;
+    this.muzzleFlashGroup.visible = false;
+    this.clearSkidMarks();
+    this.photoMode = { ...DEFAULT_PHOTO_MODE };
+    this.renderer.domElement.style.filter = 'none';
+    this.camera.rotation.z = 0;
     this.container.dataset.lastHitKind = '';
     this.container.dataset.knockedDownCount = '0';
     this.postFx.reset();
@@ -1442,6 +1679,10 @@ export class SanFranciscoEngine {
       return;
     }
     if (code === 'Escape') {
+      if (this.photoMode.active && !this.overlayOpen) {
+        this.togglePhotoMode();
+        return;
+      }
       if (this.overlayOpen) {
         // Close open overlay via React
         this.callbacks.onTogglePause();
@@ -1450,12 +1691,30 @@ export class SanFranciscoEngine {
       }
       return;
     }
+    if (code === 'F8' && this.phase === 'playing' && !this.overlayOpen) {
+      e.preventDefault();
+      this.togglePhotoMode();
+      return;
+    }
+    if (code === 'KeyH' && this.phase === 'playing' && !this.overlayOpen && this.photoMode.active) {
+      this.updatePhotoMode({ hideHud: !this.photoMode.hideHud });
+      return;
+    }
     if (code === 'KeyP' && !this.overlayOpen && (this.phase === 'playing' || this.phase === 'paused')) {
       this.callbacks.onTogglePause();
       return;
     }
     if (code === 'KeyI' && this.phase === 'playing') {
       this.callbacks.onToggleInventory();
+      return;
+    }
+    if (code === 'KeyN' && this.phase === 'playing' && !this.overlayOpen) {
+      e.preventDefault();
+      const localTargets = this.getLocalNpcTargets(1);
+      if (localTargets.length > 0) {
+        gameAudio.playUiClick();
+        this.callbacks.onOpenNpcChat(localTargets[0]);
+      }
       return;
     }
     if (code === 'KeyV' && this.phase === 'playing' && !this.overlayOpen) {
@@ -1468,6 +1727,8 @@ export class SanFranciscoEngine {
       this.keysJustPressed.add(code);
     }
     this.keysHeld.add(code);
+
+    if (this.photoMode.active) return;
 
     // Quick weapon switch [1-5]
     const weaponKeys: Record<string, WeaponId> = {
@@ -1493,7 +1754,7 @@ export class SanFranciscoEngine {
 
   private onKeyUp = (e: KeyboardEvent) => {
     this.keysHeld.delete(e.code);
-    if (e.code === 'Space' && this.pvy > 2.5 && !this.activeVehicle) {
+    if (e.code === 'Space' && this.pvy > 2.5 && !this.activeVehicle && !this.photoMode.active) {
       // Variable jump height cut on early Space release
       this.pvy *= 0.48;
     }
@@ -1509,6 +1770,12 @@ export class SanFranciscoEngine {
   private onMouseDown = (e: MouseEvent) => {
     if (this.phase !== 'playing' || this.overlayOpen) return;
     if (e.target !== this.renderer.domElement) return;
+    if (this.photoMode.active) {
+      this.pointerDragging = true;
+      this.lastMouseX = e.clientX;
+      this.lastMouseY = e.clientY;
+      return;
+    }
     if (e.button === 0) {
       this.mouseFireHeld = true;
       this.triggerPlayerAttack();
@@ -1521,7 +1788,7 @@ export class SanFranciscoEngine {
 
   private onMouseUp = (e: MouseEvent) => {
     if (e.button === 0) this.mouseFireHeld = false;
-    if (e.button === 2) this.pointerDragging = false;
+    if (this.photoMode.active || e.button === 2) this.pointerDragging = false;
   };
 
   private onMouseMove = (e: MouseEvent) => {
@@ -1531,8 +1798,13 @@ export class SanFranciscoEngine {
       const dy = e.clientY - this.lastMouseY;
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
-      this.camYaw -= dx * 0.0055;
-      this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.004, 0.08, 0.72);
+      if (this.photoMode.active) {
+        this.photoCamYaw -= dx * 0.0055;
+        this.photoCamPitch = THREE.MathUtils.clamp(this.photoCamPitch + dy * 0.0045, -1.1, 1.1);
+      } else {
+        this.camYaw -= dx * 0.0055;
+        this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.004, 0.08, 0.72);
+      }
     }
   };
 
@@ -1604,15 +1876,19 @@ export class SanFranciscoEngine {
     }));
 
     gameAudio.playWeaponFire(wId);
-    this.trauma = Math.min(1, this.trauma + (wId === 'emp' ? 0.35 : wId === 'carbine' ? 0.14 : 0.18));
+    this.trauma = Math.min(1, this.trauma + (wId === 'emp' ? 0.38 : wId === 'carbine' ? 0.16 : 0.22));
+    this.fovPunch = Math.max(this.fovPunch, wId === 'emp' ? 4.2 : wId === 'carbine' ? 1.8 : 2.4);
 
     const fwdX = Math.sin(this.pyaw);
     const fwdZ = Math.cos(this.pyaw);
-    const origin = _v1.set(this.px + fwdX * 0.6, this.py + 1.38, this.pz + fwdZ * 0.6);
+    const origin = _v1.set(this.px + fwdX * 0.72, this.py + 1.38, this.pz + fwdZ * 0.72);
 
-    // Muzzle sparks
+    // Muzzle flash burst + sparks
     if (weapon.isRanged) {
-      this.emitParticles(origin.x, origin.y, origin.z, 5, wId === 'taser' || wId === 'emp' ? 0x38bdf8 : 0xfbbf24, 5.5, 0.7);
+      const flashHex = wId === 'emp' ? 0x22d3ee : wId === 'taser' ? 0x38bdf8 : 0xffcf56;
+      const flashScale = wId === 'emp' ? 1.55 : wId === 'carbine' ? 1.15 : 0.95;
+      this.triggerMuzzleFlash(origin.x, origin.y, origin.z, this.pyaw, flashHex, flashScale);
+      this.emitParticles(origin.x, origin.y, origin.z, 7, flashHex, 6.2, 0.75);
     }
 
     // Check guard, active SFPD police, and pedestrian hits within forward aim cone & range
@@ -1718,35 +1994,46 @@ export class SanFranciscoEngine {
       }
 
       this.triggerHitMarker(impact.hitKind, weapon.damage, wId);
+      this.spawnDamageNumber(
+        weapon.damage,
+        hitGuard.x,
+        hitGuard.y + 2.05 + hitGuard.physics.airY,
+        hitGuard.z,
+        impact.hitKind,
+        isKill || impact.knockedDown,
+      );
       gameAudio.playHit(isKill || impact.knockedDown || wId === 'emp');
       this.emitParticles(
         hitGuard.x,
         hitGuard.y + 1.2 + hitGuard.physics.airY,
         hitGuard.z,
-        isKill || impact.knockedDown ? 20 : 10,
+        isKill || impact.knockedDown ? 22 : 11,
         wId === 'emp' ? 0x22d3ee : 0xf59e0b,
-        isKill || impact.knockedDown ? 7.5 : 5,
-        isKill || impact.knockedDown ? 1.15 : 0.85,
+        isKill || impact.knockedDown ? 7.8 : 5.2,
+        isKill || impact.knockedDown ? 1.2 : 0.88,
       );
 
       if (isKill) {
         hitGuard.state = 'ko';
         hitGuard.stateTimer = 14.0; // Respawn guard patrol later
         if (hitGuard.rig.telegraphRing) hitGuard.rig.telegraphRing.visible = false;
-        this.hitstopTimer = 0.055; // 55ms crisp KO hitstop
-        this.trauma = Math.min(1, this.trauma + 0.35);
+        this.hitstopTimer = 0.068; // Crisp KO hitstop
+        this.trauma = Math.min(1, this.trauma + 0.38);
+        this.fovPunch = Math.max(this.fovPunch, 3.6);
 
-        const bounty = hitGuard.archetype === 'juggernaut' ? 550 : hitGuard.archetype === 'marksman' ? 320 : 220;
+        const bounty = hitGuard.archetype === 'juggernaut' ? 580 : hitGuard.archetype === 'marksman' ? 350 : 240;
         let escalated = false;
         let newWantedLevel = 0;
         this.callbacks.updateEconomy((prev) => {
+          const xpState = awardCareerXp(prev, 12).state;
           const withBounty: EconomyState = {
-            ...prev,
-            cash: prev.cash + bounty,
-            guardsNeutralized: prev.guardsNeutralized + 1,
+            ...xpState,
+            cash: xpState.cash + bounty,
+            reputation: xpState.reputation + 15,
+            guardsNeutralized: xpState.guardsNeutralized + 1,
             notifications: [
-              ...prev.notifications.slice(-3),
-              { id: Date.now(), text: `Security neutralized (+$${bounty} seized)`, tone: 'cash', createdAt: Date.now() },
+              ...xpState.notifications.slice(-3),
+              { id: Date.now(), text: `Security neutralized (+$${bounty} · +12 XP · +15 Rep)`, tone: 'cash', createdAt: Date.now() },
             ],
           };
           const crimeRes = applyCrimeHeat(withBounty, 'neutralize_guard');
@@ -1759,7 +2046,10 @@ export class SanFranciscoEngine {
           gameAudio.playWantedEscalationSiren(newWantedLevel);
         }
       } else {
-        this.hitstopTimer = impact.knockedDown ? 0.042 : 0.03;
+        this.hitstopTimer = impact.knockedDown ? 0.052 : 0.032;
+        if (impact.knockedDown) {
+          this.fovPunch = Math.max(this.fovPunch, 2.5);
+        }
       }
     } else if (hitPolice) {
       hitPolice.hp -= weapon.damage;
@@ -1786,15 +2076,23 @@ export class SanFranciscoEngine {
       }
 
       this.triggerHitMarker(impact.hitKind, weapon.damage, wId);
+      this.spawnDamageNumber(
+        weapon.damage,
+        hitPolice.x,
+        hitPolice.y + 2.05 + hitPolice.physics.airY,
+        hitPolice.z,
+        impact.hitKind,
+        isKill || impact.knockedDown,
+      );
       gameAudio.playHit(isKill || impact.knockedDown || wId === 'emp');
       this.emitParticles(
         hitPolice.x,
         hitPolice.y + 1.2 + hitPolice.physics.airY,
         hitPolice.z,
-        isKill || impact.knockedDown ? 20 : 10,
+        isKill || impact.knockedDown ? 22 : 11,
         0x3b82f6,
-        isKill || impact.knockedDown ? 7.5 : 5,
-        isKill || impact.knockedDown ? 1.15 : 0.85,
+        isKill || impact.knockedDown ? 7.8 : 5.2,
+        isKill || impact.knockedDown ? 1.2 : 0.88,
       );
 
       let escalated = false;
@@ -1803,8 +2101,9 @@ export class SanFranciscoEngine {
         hitPolice.state = 'ko';
         hitPolice.stateTimer = 11.0;
         if (hitPolice.rig.telegraphRing) hitPolice.rig.telegraphRing.visible = false;
-        this.hitstopTimer = 0.055;
-        this.trauma = Math.min(1, this.trauma + 0.35);
+        this.hitstopTimer = 0.068;
+        this.trauma = Math.min(1, this.trauma + 0.38);
+        this.fovPunch = Math.max(this.fovPunch, 3.6);
         this.callbacks.updateEconomy((prev) => {
           const crimeRes = applyCrimeHeat(
             {
@@ -1818,7 +2117,7 @@ export class SanFranciscoEngine {
           return crimeRes.state;
         });
       } else {
-        this.hitstopTimer = impact.knockedDown ? 0.042 : 0.03;
+        this.hitstopTimer = impact.knockedDown ? 0.052 : 0.032;
         this.callbacks.updateEconomy((prev) => {
           const crimeRes = applyCrimeHeat(prev, 'assault_officer');
           escalated = crimeRes.escalated;
@@ -1847,6 +2146,14 @@ export class SanFranciscoEngine {
       );
 
       this.triggerHitMarker(impact.hitKind, weapon.damage, wId);
+      this.spawnDamageNumber(
+        weapon.damage,
+        hitPed.x,
+        groundHeightAt(hitPed.x, hitPed.z) + 1.95 + hitPed.physics.airY,
+        hitPed.z,
+        impact.hitKind,
+        impact.knockedDown,
+      );
       gameAudio.playHit(impact.knockedDown || wId === 'emp');
       this.emitParticles(
         hitPed.x,
@@ -1857,7 +2164,7 @@ export class SanFranciscoEngine {
         6.0,
         0.95,
       );
-      this.hitstopTimer = impact.knockedDown ? 0.038 : 0.025;
+      this.hitstopTimer = impact.knockedDown ? 0.044 : 0.028;
 
       let escalated = false;
       let newWantedLevel = 0;
@@ -2003,7 +2310,7 @@ export class SanFranciscoEngine {
       };
     }
 
-    // 4. Nearby pedestrian talk interaction [T] when calm
+    // 4. Nearby pedestrian talk & AI chat interaction [T] when calm
     if (economy.wantedLevel === 0) {
       let nearestPed: PedestrianEntity | null = null;
       let bestPedDist = 7.8;
@@ -2017,6 +2324,7 @@ export class SanFranciscoEngine {
       if (nearestPed) {
         const pedDistrict = getDistrictName(nearestPed.x, nearestPed.z);
         if (this.keysJustPressed.has('KeyT')) {
+          nearestPed.yaw = Math.atan2(this.px - nearestPed.x, this.pz - nearestPed.z);
           this.triggerNpcDialogue(
             {
               id: nearestPed.id,
@@ -2029,19 +2337,57 @@ export class SanFranciscoEngine {
             economy.wantedLevel,
             pedDistrict,
           );
+          this.callbacks.onOpenNpcChat({
+            id: nearestPed.id,
+            speaker: nearestPed.speaker,
+            role: 'civilian',
+            district: pedDistrict,
+            distance: bestPedDist,
+          });
           return null;
         }
         return {
           type: 'npc',
           id: nearestPed.id,
           label: `Talk to ${nearestPed.speaker}`,
-          sublabel: pedDistrict,
+          sublabel: `${pedDistrict} · Open Local NPC AI Chat`,
           key: 'T',
         };
       }
     }
 
     return null;
+  }
+
+  public getLocalNpcTargets(limit = 5): NpcChatTarget[] {
+    const candidates: NpcChatTarget[] = [];
+
+    for (const ped of this.pedestrians) {
+      if (ped.physics.posture === 'knocked_down') continue;
+      const distance = Math.hypot(ped.x - this.px, ped.z - this.pz);
+      candidates.push({
+        id: ped.id,
+        speaker: ped.speaker,
+        role: 'civilian',
+        district: getDistrictName(ped.x, ped.z),
+        distance,
+      });
+    }
+
+    for (const g of this.guards) {
+      if (g.state === 'ko') continue;
+      const distance = Math.hypot(g.x - this.px, g.z - this.pz);
+      candidates.push({
+        id: g.id,
+        speaker: `${TECH_COMPANIES[g.companyId].name} Security`,
+        role: 'guard',
+        district: getDistrictName(g.x, g.z),
+        distance,
+      });
+    }
+
+    candidates.sort((a, b) => a.distance - b.distance);
+    return candidates.slice(0, limit);
   }
 
   private triggerNpcDialogue(candidate: DialogueCandidate, wantedLevel: number, district: string): void {
@@ -2181,7 +2527,7 @@ export class SanFranciscoEngine {
       this.vehicles[i].rig.headlights.emissiveIntensity = bw.headlightIntensity;
     }
 
-    // 4. Dynamic procedural Web Audio weather soundscape (city breeze, fog wind/foghorn, rain/thunder)
+    // 4. Dynamic procedural Web Audio weather & district/time-of-day soundscapes
     const ambientProfile = computeWeatherAmbientAudioProfile(
       this.weatherState,
       bw.rainIntensity,
@@ -2189,6 +2535,19 @@ export class SanFranciscoEngine {
     );
     gameAudio.updateWeatherAmbience(ambientProfile, dt);
     this.container.dataset.ambientTrack = gameAudio.getActiveWeatherTrack();
+
+    const currentDistrict = getDistrictName(this.px, this.pz);
+    const currentMinutes = this.callbacks.getEconomy().gameTimeMinutes;
+    const soundscapeProfile = computeDistrictSoundscapeProfile(
+      currentDistrict,
+      currentMinutes,
+      this.weatherState,
+      this.phase === 'playing',
+    );
+    gameAudio.updateDistrictSoundscape(soundscapeProfile, this.weatherState, dt);
+    this.container.dataset.soundscapeDistrict = gameAudio.getActiveSoundscapeDistrict();
+    this.container.dataset.soundscapePeriod = gameAudio.getActiveSoundscapePeriod();
+    this.container.dataset.soundscapeLabel = soundscapeProfile.soundscapeLabel;
 
     // 5. Instanced 3D wind-slanted rain streaks centered on camera/player
     if (bw.rainIntensity > 0.03) {
@@ -2221,8 +2580,78 @@ export class SanFranciscoEngine {
     }
   }
 
+  private updatePhotoCamera(dt: number): void {
+    const boost = this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight') ? 2.4 : 1.0;
+    const speed = 15 * boost * dt;
+
+    let fwd = 0;
+    let strafe = 0;
+    let vert = 0;
+    if (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp')) fwd += 1;
+    if (this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown')) fwd -= 1;
+    if (this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight')) strafe += 1;
+    if (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft')) strafe -= 1;
+    if (this.keysHeld.has('KeyE') || this.keysHeld.has('Space')) vert += 1;
+    if (this.keysHeld.has('KeyQ') || this.keysHeld.has('KeyC')) vert -= 1;
+
+    const sinY = Math.sin(this.photoCamYaw);
+    const cosY = Math.cos(this.photoCamYaw);
+    const cosP = Math.cos(this.photoCamPitch);
+    const sinP = Math.sin(this.photoCamPitch);
+
+    // Camera looks toward (-sinY * cosP, -sinP, -cosY * cosP)
+    this.photoCamPos.x += (-sinY * cosP * fwd + cosY * strafe) * speed;
+    this.photoCamPos.y += (-sinP * fwd + vert) * speed;
+    this.photoCamPos.z += (-cosY * cosP * fwd - sinY * strafe) * speed;
+
+    const minFloor = groundHeightAt(this.photoCamPos.x, this.photoCamPos.z) + 0.55;
+    this.photoCamPos.y = THREE.MathUtils.clamp(this.photoCamPos.y, minFloor, 95);
+    this.photoCamPos.x = THREE.MathUtils.clamp(this.photoCamPos.x, -110, 110);
+    this.photoCamPos.z = THREE.MathUtils.clamp(this.photoCamPos.z, -120, 110);
+
+    this.camera.position.copy(this.photoCamPos);
+    _v1.set(
+      this.photoCamPos.x - sinY * cosP * 14,
+      this.photoCamPos.y - sinP * 14,
+      this.photoCamPos.z - cosY * cosP * 14,
+    );
+    this.camera.lookAt(_v1);
+    if (Math.abs(this.camera.fov - this.photoMode.fov) > 0.05) {
+      this.camera.fov = this.photoMode.fov;
+      this.camera.updateProjectionMatrix();
+    }
+    this.camera.rotateZ(THREE.MathUtils.degToRad(this.photoMode.rollDeg));
+    this.renderer.domElement.style.filter = getPhotoFilterCss(this.photoMode.filter);
+  }
+
   private updateSimulation(dt: number): void {
     this.elapsed += dt;
+
+    // Fade dynamic muzzle flash & light smoothly even during pause/hitstop
+    if (this.muzzleFlashTimer > 0) {
+      this.muzzleFlashTimer = Math.max(0, this.muzzleFlashTimer - dt);
+      if (this.muzzleFlashTimer <= 0) {
+        this.muzzleFlashGroup.visible = false;
+        this.muzzleLight.intensity = 0;
+      } else {
+        const ratio = this.muzzleFlashTimer / 0.068;
+        this.muzzleFlashMat.opacity = ratio;
+        this.muzzleLight.intensity = 4.2 * ratio;
+      }
+    }
+
+    // Freeze active simulation when Photo Mode is toggled on during play
+    if (this.phase === 'playing' && !this.overlayOpen && this.photoMode.active) {
+      this.updateWeather(0);
+      this.updatePhotoCamera(dt);
+      this.hudSyncAccum += dt;
+      if (this.hudSyncAccum >= 0.065) {
+        this.hudSyncAccum = 0;
+        this.emitHudSnapshot(null, false);
+      }
+      this.keysJustPressed.clear();
+      return;
+    }
 
     // Smoothly advance San Francisco procedural weather (lighting, fog, wet roads, rain)
     this.updateWeather(dt);
@@ -2261,8 +2690,10 @@ export class SanFranciscoEngine {
       return;
     }
 
-    // Always decay camera trauma, hit-marker flash & particle tracers in real dt (even during hitstop)
-    this.trauma = Math.max(0, this.trauma - dt * 1.8);
+    // Always decay camera trauma, FOV punch, hit-marker flash, damage popups & particle tracers in real dt (even during hitstop)
+    this.trauma = Math.max(0, this.trauma - dt * 1.85);
+    this.fovPunch = Math.max(0, this.fovPunch - dt * 16);
+    this.damageEvents = stepWorldDamageEvents(this.damageEvents, dt);
     this.updateParticlesAndTracers(dt);
     if (this.hitMarkerTimer > 0 && this.activeHitMarker) {
       this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
@@ -2284,7 +2715,7 @@ export class SanFranciscoEngine {
       return;
     }
 
-    // Camera keyboard orbit (Q / E when not near interactable, or ArrowLeft/ArrowRight)
+    // Camera keyboard orbit (Q / C)
     if (this.keysHeld.has('KeyQ')) this.camYaw += 2.1 * dt;
     if (this.keysHeld.has('KeyC')) this.camYaw -= 2.1 * dt;
 
@@ -2381,11 +2812,16 @@ export class SanFranciscoEngine {
       sirenPursuedClose = pursuedClose;
       const rawMinutes = prev.gameTimeMinutes + dt * 1.2;
       const crossedMidnight = rawMinutes >= 1440;
+      const driftFlush = this.pendingDriftAccum >= 1.0 ? this.pendingDriftAccum : 0;
+      if (driftFlush > 0) {
+        this.pendingDriftAccum = 0;
+      }
       next = {
         ...next,
         vitals: nextVitals,
         wantedHeat: decayRes.wantedHeat,
         wantedLevel: decayRes.wantedLevel,
+        driftSecondsTotal: next.driftSecondsTotal + driftFlush,
         gameTimeMinutes: rawMinutes % 1440,
       };
       if (decayRes.cleared) {
@@ -2494,7 +2930,7 @@ export class SanFranciscoEngine {
       isMoving &&
       eco.vitals.stamina > 2;
 
-    const maxSpeed = wantsSprint ? 11.4 : 6.4;
+    const maxSpeed = wantsSprint ? 12.6 : 7.0;
 
     if (isMoving) {
       const len = Math.hypot(inputX, inputZ);
@@ -2506,37 +2942,37 @@ export class SanFranciscoEngine {
       const worldX = inputX * cosY + inputZ * sinY;
       const worldZ = -inputX * sinY + inputZ * cosY;
 
-      const damp = 1 - Math.exp(-14 * dt);
+      const damp = 1 - Math.exp(-22 * dt);
       this.pvx += (worldX * maxSpeed - this.pvx) * damp;
       this.pvz += (worldZ * maxSpeed - this.pvz) * damp;
 
-      // Smoothly turn protagonist toward movement direction
+      // Snappily turn protagonist toward movement direction
       const targetYaw = Math.atan2(worldX, worldZ);
       let deltaYaw = targetYaw - this.pyaw;
       while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
       while (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2;
-      this.pyaw += deltaYaw * (1 - Math.exp(-14 * dt));
+      this.pyaw += deltaYaw * (1 - Math.exp(-20 * dt));
     } else {
-      const friction = 1 - Math.exp(-16 * dt);
+      const friction = 1 - Math.exp(-22 * dt);
       this.pvx *= 1 - friction;
       this.pvz *= 1 - friction;
     }
 
     // Jump input buffering + Coyote time
     if (this.keysJustPressed.has('Space')) {
-      this.jumpBufferTimer = 0.13;
+      this.jumpBufferTimer = 0.14;
     } else {
       this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
     }
 
     if (this.grounded) {
-      this.coyoteTimer = 0.11;
+      this.coyoteTimer = 0.12;
     } else {
       this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
     }
 
     if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0 && eco.vitals.stamina >= 8) {
-      this.pvy = 8.4;
+      this.pvy = 9.0;
       this.grounded = false;
       this.coyoteTimer = 0;
       this.jumpBufferTimer = 0;
@@ -2545,7 +2981,7 @@ export class SanFranciscoEngine {
       gameAudio.playFootstep(true);
     }
 
-    this.pvy -= 23.5 * dt;
+    this.pvy -= 25.0 * dt;
     const prevX = this.px;
     const prevZ = this.pz;
     this.px += this.pvx * dt;
@@ -2628,39 +3064,88 @@ export class SanFranciscoEngine {
 
     const grip = this.blendedWeather.vehicleGripMultiplier;
     if (braking) {
-      v.speed *= Math.max(0, 1 - 6.5 * grip * dt);
-      v.rig.taillights.emissiveIntensity = 2.4;
+      v.speed *= Math.max(0, 1 - 5.4 * grip * dt);
+      v.rig.taillights.emissiveIntensity = 2.6;
     } else {
       v.rig.taillights.emissiveIntensity = throttle < 0 ? 1.8 : 0.85;
       if (throttle !== 0) {
-        v.speed += throttle * v.acceleration * (0.7 + 0.3 * grip) * dt;
+        // Low-end electric/muscle launch torque makes takeoff feel crisp
+        const launchBoost = Math.abs(v.speed) < v.topSpeed * 0.35 ? 1.38 : 1.0;
+        v.speed += throttle * v.acceleration * launchBoost * (0.72 + 0.28 * grip) * dt;
       } else {
-        v.speed *= Math.max(0, 1 - 1.65 * dt);
+        v.speed *= Math.max(0, 1 - 2.1 * dt);
       }
     }
 
-    v.speed = THREE.MathUtils.clamp(v.speed, -v.topSpeed * 0.4, v.topSpeed);
+    v.speed = THREE.MathUtils.clamp(v.speed, -v.topSpeed * 0.42, v.topSpeed);
 
     if (Math.abs(v.speed) > 0.35) {
       const dirSign = v.speed >= 0 ? 1 : -1;
-      const steerFactor = Math.min(1, Math.abs(v.speed) / 8);
-      v.yaw += steer * v.handling * grip * steerFactor * dirSign * dt;
+      const steerFactor = Math.min(1, Math.abs(v.speed) / 5.5);
+      const driftTurnBoost = braking ? 1.32 : 1.0;
+      v.yaw += steer * v.handling * grip * steerFactor * driftTurnBoost * dirSign * dt;
     }
 
-    const nextX = v.x + Math.sin(v.yaw) * v.speed * dt;
-    const nextZ = v.z + Math.cos(v.yaw) * v.speed * dt;
+    const drift = stepVehicleDrift({
+      speed: v.speed,
+      topSpeed: v.topSpeed,
+      steer,
+      braking,
+      grip,
+      lateralVel: v.lateralVel,
+      driftYawOffset: v.driftYawOffset,
+      dt,
+    });
+    v.lateralVel = drift.lateralVel;
+    v.driftYawOffset = drift.driftYawOffset;
+    v.driftIntensity = drift.driftIntensity;
+
+    const sinY = Math.sin(v.yaw);
+    const cosY = Math.cos(v.yaw);
+    const rightX = cosY;
+    const rightZ = -sinY;
+
+    const nextX = v.x + (sinY * v.speed + rightX * v.lateralVel * 0.55) * dt;
+    const nextZ = v.z + (cosY * v.speed + rightZ * v.lateralVel * 0.55) * dt;
     const resolved = resolveWorldCollisions(nextX, nextZ, 2.05);
     if (resolved.collided) {
       if (Math.abs(v.speed) > 10) {
         gameAudio.playHit(true);
-        this.trauma = Math.min(1, this.trauma + 0.35);
+        this.trauma = Math.min(1, this.trauma + 0.38);
+        this.fovPunch = Math.max(this.fovPunch, 3.0);
         this.emitParticles(v.x, v.y + 0.7, v.z, 12, 0xfbbf24, 6);
       }
       v.speed *= -0.25;
+      v.lateralVel *= -0.25;
     }
+    const prevVx = v.x;
+    const prevVz = v.z;
     v.x = resolved.x;
     v.z = resolved.z;
     v.y = groundHeightAt(v.x, v.z) + 0.06;
+
+    // Stamp twin rear tire skid marks & subtle tire smoke during drift or hard braking
+    if (drift.isDrifting) {
+      this.pendingDriftAccum += dt;
+      const stepDist = Math.hypot(v.x - prevVx, v.z - prevVz);
+      v.skidDistanceAccum += stepDist;
+      if (v.skidDistanceAccum >= 0.48) {
+        v.skidDistanceAccum = 0;
+        this.stampTireSkidMarks(v, drift.driftIntensity);
+        const effYaw = v.yaw + v.driftYawOffset;
+        this.emitParticles(
+          v.x - Math.sin(effYaw) * 1.4,
+          v.y + 0.2,
+          v.z - Math.cos(effYaw) * 1.4,
+          2,
+          0xdbeafe,
+          2.2,
+          0.95,
+        );
+      }
+    } else {
+      v.skidDistanceAccum = 0.5;
+    }
 
     // Spin wheels proportionally to speed
     v.wheelSpin += (v.speed * dt) / 0.38;
@@ -2669,19 +3154,24 @@ export class SanFranciscoEngine {
     }
 
     v.rig.root.position.set(v.x, v.y, v.z);
-    v.rig.root.rotation.y = v.yaw;
-    // Subtle chassis body roll during cornering
+    v.rig.root.rotation.y = v.yaw + v.driftYawOffset;
+    // Dynamic chassis body roll & brake/accel pitch transfer
     v.rig.bodyGroup.rotation.z = THREE.MathUtils.lerp(
       v.rig.bodyGroup.rotation.z,
-      steer * Math.min(1, Math.abs(v.speed) / 20) * 0.07,
-      1 - Math.exp(-8 * dt),
+      drift.chassisRoll,
+      1 - Math.exp(-10 * dt),
+    );
+    v.rig.bodyGroup.rotation.x = THREE.MathUtils.lerp(
+      v.rig.bodyGroup.rotation.x,
+      drift.chassisPitch,
+      1 - Math.exp(-10 * dt),
     );
 
     // Sync player coordinates to driven vehicle
     this.px = v.x;
     this.py = v.y;
     this.pz = v.z;
-    this.pyaw = v.yaw;
+    this.pyaw = v.yaw + v.driftYawOffset;
 
     // Gently follow behind vehicle direction when not dragging mouse
     if (!this.pointerDragging && Math.abs(v.speed) > 2) {
@@ -3091,9 +3581,10 @@ export class SanFranciscoEngine {
             g.stateTimer = g.archetype === 'juggernaut' ? 0.55 : 0.16;
 
             if (g.archetype === 'marksman') {
-              // Fire visible ranged bolt toward player
+              // Fire visible ranged bolt + muzzle flash toward player
               const start = new THREE.Vector3(g.x, g.y + 1.35, g.z);
               const end = new THREE.Vector3(this.px, this.py + 1.15, this.pz);
+              this.triggerMuzzleFlash(g.x + Math.sin(g.yaw) * 0.55, g.y + 1.35, g.z + Math.cos(g.yaw) * 0.55, g.yaw, 0x38bdf8, 0.85);
               this.spawnTracer(start, end, 0x38bdf8);
               gameAudio.playWeaponFire('pistol');
               if (distToPlayer < 25) {
@@ -3353,6 +3844,7 @@ export class SanFranciscoEngine {
           p.stateTimer = 0.16;
           const start = new THREE.Vector3(p.x, p.y + 1.35, p.z);
           const end = new THREE.Vector3(this.px, this.py + 1.15, this.pz);
+          this.triggerMuzzleFlash(p.x + Math.sin(p.yaw) * 0.55, p.y + 1.35, p.z + Math.cos(p.yaw) * 0.55, p.yaw, 0x60a5fa, 0.9);
           this.spawnTracer(start, end, 0x60a5fa);
           gameAudio.playWeaponFire(tier.heavyWeapon || p.heavySwat ? 'carbine' : 'pistol');
           if (dist < fireRange + 2) {
@@ -3572,25 +4064,30 @@ export class SanFranciscoEngine {
     this.camPos.lerp(_v3.set(clampedX, clampedY, clampedZ), damp);
     this.camLook.lerp(_v1.set(targetLookX, targetLookY, targetLookZ), damp);
 
-    // Subtle speed FOV widening
+    // Snappy speed FOV widening + combat FOV punch
     const speedRatio = inCar
-      ? Math.min(1, Math.abs(this.activeVehicle!.speed) / 36)
+      ? Math.min(1, Math.abs(this.activeVehicle!.speed) / 34)
       : this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight')
-        ? 0.35
+        ? 0.42
         : 0;
-    const targetFov = 60 + speedRatio * 10;
+    const targetFov = 60 + speedRatio * 12 + this.fovPunch;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-      this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-6 * dt));
+      this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-8 * dt));
       this.camera.updateProjectionMatrix();
     }
 
-    // Decaying trauma^2 camera shake
-    const shake = this.trauma * this.trauma * 0.45;
+    // Decaying trauma^2 positional + rotational camera shake
+    const shake = this.trauma * this.trauma * 0.55;
     const sx = (Math.random() * 2 - 1) * shake;
     const sy = (Math.random() * 2 - 1) * shake;
+    const sz = (Math.random() * 2 - 1) * shake * 0.5;
+    const shakeRoll = (Math.random() * 2 - 1) * this.trauma * this.trauma * 0.045;
 
-    this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
+    this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z + sz);
     this.camera.lookAt(this.camLook.x, this.camLook.y, this.camLook.z);
+    if (Math.abs(shakeRoll) > 0.0005) {
+      this.camera.rotateZ(shakeRoll);
+    }
   }
 
   private emitHudSnapshot(prompt: InteractPrompt | null, isSprinting: boolean): void {
@@ -3674,6 +4171,26 @@ export class SanFranciscoEngine {
     }
     this.container.dataset.knockedDownCount = String(knockedDownCount);
 
+    const projectedDamageNumbers: FloatingDamageNumber[] = [];
+    for (let i = 0; i < this.damageEvents.length; i++) {
+      const ev = this.damageEvents[i];
+      _projVec.set(ev.worldX, ev.worldY, ev.worldZ).project(this.camera);
+      const hudNum = buildHudDamageNumber(ev, _projVec.x, _projVec.y, _projVec.z);
+      if (hudNum) {
+        projectedDamageNumbers.push(hudNum);
+      }
+    }
+
+    const driftIntensity = this.activeVehicle?.driftIntensity ?? 0;
+    const isDrifting = driftIntensity > 0.24 && Math.abs(this.activeVehicle?.speed ?? 0) > 6.5;
+    const speedLinesIntensity = computeSpeedLinesIntensity({
+      inVehicle: this.activeVehicle !== null,
+      speed: this.activeVehicle?.speed ?? 0,
+      topSpeed: this.activeVehicle?.topSpeed ?? 30,
+      driftIntensity,
+      isSprinting,
+    });
+
     this.callbacks.onHudUpdate({
       playerX: this.px,
       playerZ: this.pz,
@@ -3684,11 +4201,16 @@ export class SanFranciscoEngine {
       vehicleName: this.activeVehicle?.name ?? '',
       speedMph: this.activeVehicle ? Math.round(Math.abs(this.activeVehicle.speed) * 2.4) : 0,
       isSprinting,
+      isDrifting,
+      speedLinesIntensity,
       activePoliceCount,
       prompt,
       activeDialogue: this.activeDialogue,
       hitMarker: this.activeHitMarker,
+      damageNumbers: projectedDamageNumbers,
+      photoMode: { ...this.photoMode },
       minimapActors: actors,
+      nearbyNpcs: this.getLocalNpcTargets(5),
     });
   }
 
@@ -3744,7 +4266,9 @@ export class SanFranciscoEngine {
     window.removeEventListener('resize', this.onResize);
 
     gameAudio.stopWeatherAmbience();
+    gameAudio.stopDistrictSoundscape();
     gameAudio.stopPoliceSiren();
+    this.renderer.domElement.style.filter = 'none';
     this.postFx.dispose();
     this.textures.dispose();
     this.renderer.dispose();

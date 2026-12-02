@@ -64,14 +64,33 @@ const DISTRICT_CIVILIAN_LINES: Record<string, readonly string[]> = {
   ],
 };
 
-const WEATHER_CIVILIAN_LINES: Record<Exclude<WeatherState, 'clear'>, readonly string[]> = {
+const WEATHER_CIVILIAN_LINES: Record<WeatherState, readonly string[]> = {
+  clear: [
+    'Can’t beat these crystal-clear San Francisco skies—perfect golden hour along the Bay.',
+    'Warm sun and dry sidewalks all the way down Market Street. Everybody’s out enjoying the clear weather.',
+  ],
   foggy: [
     'Classic Karl the Fog—can barely make out the Transamerica spire from here.',
     'Marine layer rolled in fast. At least guards cannot spot you from half a block away.',
   ],
   rainy: [
     'SoMa asphalt gets slick in this Pacific storm—take those corners wide.',
-    'Everyone is hurrying under umbrellas today. Wild weather for a shift.',
+    'Everyone is hurrying under umbrellas today—this Pacific rain is soaking downtown.',
+  ],
+};
+
+const WEATHER_GUARD_LINES: Record<WeatherState, readonly string[]> = {
+  clear: [
+    'Clear skies make plaza duty easy—bright sunshine and clean sightlines across the whole block.',
+    'Dry pavement and crisp visibility today. Good shift for perimeter watch, just keep moving.',
+  ],
+  foggy: [
+    'Heavy bay fog is killing camera range on this plaza—keep your badge visible and stay back.',
+    'Karl the Fog gives intruders too much cover. Stay clear of the sensor perimeter.',
+  ],
+  rainy: [
+    'Standing perimeter watch in soaking Pacific rain is miserable—move along, civilian.',
+    'Cold downpour out here and slick steps everywhere. Keep off the campus entrance.',
   ],
 };
 
@@ -196,7 +215,8 @@ export function selectContextualNpcDialogue(
       pool = NEWS_GUARD_LINES[ctx.newsMood];
     } else {
       tone = 'warning';
-      pool = GUARD_CALM_LINES;
+      const guardWeatherTrigger = ctx.weather !== 'clear' ? rng() < 0.45 : rng() >= 0.7;
+      pool = guardWeatherTrigger ? WEATHER_GUARD_LINES[ctx.weather] : GUARD_CALM_LINES;
     }
   } else {
     // Civilian pedestrian
@@ -213,7 +233,8 @@ export function selectContextualNpcDialogue(
       tone = 'ambient';
       const districtPool =
         DISTRICT_CIVILIAN_LINES[ctx.district] ?? DISTRICT_CIVILIAN_LINES['Financial District'];
-      if (ctx.weather !== 'clear' && rng() < 0.3) {
+      const civilianWeatherTrigger = ctx.weather !== 'clear' ? rng() < 0.48 : rng() >= 0.72;
+      if (civilianWeatherTrigger) {
         pool = WEATHER_CIVILIAN_LINES[ctx.weather];
       } else {
         pool = districtPool;

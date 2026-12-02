@@ -7,6 +7,7 @@ import {
 } from '../game/minimap';
 import { BAY_WATERLINE_X, NORTH_BAY_WATERLINE_Z, SF_BUILDINGS, SF_ROADS } from '../game/sfMap';
 import { HudSnapshot } from '../game/types';
+import { getHudWeatherTheme } from '../game/weather';
 
 interface MinimapProps {
   hud: HudSnapshot;
@@ -322,20 +323,22 @@ export const Minimap: React.FC<MinimapProps> = ({
     ctx.restore();
   }, [hud, northUp, zoomedOut, scale, ownedPropertyIds]);
 
+  const weatherTheme = getHudWeatherTheme(hud.weather);
+
   return (
     <section
       data-testid="hud-minimap"
       data-minimap-orientation={northUp ? 'north-up' : 'heading-up'}
       data-minimap-zoom={zoomedOut ? 'wide' : 'district'}
       aria-label={`District minimap: ${hud.district}`}
-      className="flex flex-col overflow-hidden"
+      className="flex flex-col overflow-hidden transition-colors duration-300"
       style={{
-        backgroundColor: 'rgba(10, 14, 22, 0.92)',
+        backgroundColor: weatherTheme.panelBg,
         border:
           wantedLevel >= 3
             ? '1px solid rgba(239, 68, 68, 0.55)'
-            : '1px solid rgba(255, 255, 255, 0.2)',
-        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.65)',
+            : `1px solid ${weatherTheme.panelBorder}`,
+        boxShadow: weatherTheme.panelShadow,
       }}
     >
       {/* Top District & Map Controls Header */}

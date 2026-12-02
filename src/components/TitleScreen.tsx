@@ -101,7 +101,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ onStart }) => {
         <span aria-hidden="true">·</span>
         <span>Shift Sprint</span>
         <span aria-hidden="true">·</span>
-        <span>Space Jump / Brake</span>
+        <span>Space Jump / Drift</span>
         <span aria-hidden="true">·</span>
         <span>Click Fire</span>
         <span aria-hidden="true">·</span>
@@ -114,6 +114,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ onStart }) => {
         <span>Tab BayPhone</span>
         <span aria-hidden="true">·</span>
         <span>V Weather</span>
+        <span aria-hidden="true">·</span>
+        <span>F8 Photo</span>
         <span aria-hidden="true">·</span>
         <span>Esc Pause</span>
       </div>

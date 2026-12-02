@@ -162,3 +162,75 @@ test('selectContextualNpcDialogue avoids repeating consecutive lines and findNea
   const wantedPick = findNearestDialogueNpc(0, 0, candidates, 2);
   assert.equal(wantedPick?.id, 'near_cop');
 });
+
+test('selectContextualNpcDialogue reacts to clear, foggy, and rainy weather for civilians and guards', () => {
+  const clearCiv = selectContextualNpcDialogue(
+    {
+      npcId: 'ped_w1',
+      speaker: 'Embarcadero Jogger',
+      role: 'civilian',
+      district: 'The Embarcadero',
+      wantedLevel: 0,
+      weather: 'clear',
+    },
+    () => 0.85,
+  );
+  assert.equal(clearCiv.tone, 'ambient');
+  assert.match(clearCiv.text, /clear|golden hour|sun/i);
+
+  const foggyCiv = selectContextualNpcDialogue(
+    {
+      npcId: 'ped_w2',
+      speaker: 'Market St Commuter',
+      role: 'civilian',
+      district: 'Financial District',
+      wantedLevel: 0,
+      weather: 'foggy',
+    },
+    () => 0.1,
+  );
+  assert.equal(foggyCiv.tone, 'ambient');
+  assert.match(foggyCiv.text, /Fog|Marine layer/i);
+
+  const rainyCiv = selectContextualNpcDialogue(
+    {
+      npcId: 'ped_w3',
+      speaker: 'SoMa Engineer',
+      role: 'civilian',
+      district: 'SoMa Tech Corridor',
+      wantedLevel: 0,
+      weather: 'rainy',
+    },
+    () => 0.1,
+  );
+  assert.equal(rainyCiv.tone, 'ambient');
+  assert.match(rainyCiv.text, /storm|umbrellas|rain/i);
+
+  const rainyGuard = selectContextualNpcDialogue(
+    {
+      npcId: 'g_w1',
+      speaker: 'Bayline Security',
+      role: 'guard',
+      district: 'SoMa Tech Corridor',
+      wantedLevel: 0,
+      weather: 'rainy',
+    },
+    () => 0.1,
+  );
+  assert.equal(rainyGuard.tone, 'warning');
+  assert.match(rainyGuard.text, /rain|downpour/i);
+
+  const clearGuard = selectContextualNpcDialogue(
+    {
+      npcId: 'g_w2',
+      speaker: 'Bayline Security',
+      role: 'guard',
+      district: 'SoMa Tech Corridor',
+      wantedLevel: 0,
+      weather: 'clear',
+    },
+    () => 0.8,
+  );
+  assert.equal(clearGuard.tone, 'warning');
+  assert.match(clearGuard.text, /Clear skies|Dry pavement/i);
+});

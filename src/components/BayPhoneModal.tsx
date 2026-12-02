@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { ACHIEVEMENTS, evaluateAchievementProgress } from '../game/achievements';
 import {
   calculateNetWorth,
   calculatePortfolioValue,
@@ -112,9 +113,21 @@ export const BayPhoneModal: React.FC<BayPhoneModalProps> = ({
   const leadStory = filteredNews[0] ?? null;
   const wireStories = filteredNews.slice(1);
 
+  const achievementProgress = evaluateAchievementProgress(economy);
+  const unlockedBadgesCount = achievementProgress.filter((a) => a.unlocked).length;
+  const badgeBonusCashEarned = achievementProgress.reduce(
+    (sum, a) => (a.unlocked ? sum + a.def.cashReward : sum),
+    0,
+  );
+  const badgeBonusXpEarned = achievementProgress.reduce(
+    (sum, a) => (a.unlocked ? sum + a.def.xpReward : sum),
+    0,
+  );
+
   const tabs: { id: PhoneAppTab; label: string; badge?: number }[] = [
     { id: 'missions', label: 'Daily Missions', badge: claimableMissions },
     { id: 'news', label: 'News Feed', badge: economy.unreadNewsCount },
+    { id: 'badges', label: 'Badges', badge: unlockedBadgesCount },
     { id: 'careers', label: 'Tech Careers' },
     { id: 'stocks', label: 'BayMarket Stocks' },
     { id: 'realty', label: 'Bay Realty' },
@@ -713,6 +726,109 @@ export const BayPhoneModal: React.FC<BayPhoneModalProps> = ({
                   })}
                 </div>
               )}
+            </div>
+          )}
+
+          {activeTab === 'badges' && (
+            <div className="flex flex-col gap-5" data-testid="badges-panel">
+              <div
+                className="p-4 grid grid-cols-1 md:grid-cols-3 gap-4"
+                style={{ backgroundColor: '#141c2b', border: '1px solid rgba(255,255,255,0.09)' }}
+              >
+                <div className="flex flex-col gap-1">
+                  <div className="text-[11px] font-mono-num uppercase tracking-wider text-slate-400">
+                    San Francisco Milestones
+                  </div>
+                  <div className="font-display text-2xl font-bold text-white uppercase tracking-wide font-mono-num">
+                    {unlockedBadgesCount} / {ACHIEVEMENTS.length} Unlocked
+                  </div>
+                  <p className="text-xs text-slate-400 leading-snug">
+                    Milestones trigger automatically in real time across career, markets, combat, and driving.
+                  </p>
+                </div>
+
+                <div className="flex flex-col gap-1 md:border-l md:border-white/10 md:pl-4">
+                  <div className="text-[11px] font-mono-num uppercase tracking-wider text-slate-400">
+                    Bonus Cash Awarded
+                  </div>
+                  <div className="font-mono-num text-2xl font-bold text-emerald-400">
+                    {formatMoney(badgeBonusCashEarned)}
+                  </div>
+                  <p className="text-xs text-slate-400 leading-snug">
+                    Direct cash payouts deposited upon each milestone unlock.
+                  </p>
+                </div>
+
+                <div className="flex flex-col gap-1 md:border-l md:border-white/10 md:pl-4">
+                  <div className="text-[11px] font-mono-num uppercase tracking-wider text-slate-400">
+                    Bonus Career XP
+                  </div>
+                  <div className="font-mono-num text-2xl font-bold text-amber-300">
+                    +{badgeBonusXpEarned} XP
+                  </div>
+                  <p className="text-xs text-slate-400 leading-snug">
+                    Accelerates promotion through Engineering &amp; VP tiers.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5" data-testid="badges-list">
+                {achievementProgress.map((item) => {
+                  const { def, unlocked, progress, goal, pct } = item;
+                  const progressLabel =
+                    def.id === 'net_worth_50k'
+                      ? `${formatMoney(progress)} / ${formatMoney(goal)}`
+                      : `${progress} / ${goal}`;
+                  return (
+                    <div
+                      key={def.id}
+                      data-badge-id={def.id}
+                      data-unlocked={unlocked ? '1' : '0'}
+                      className="p-4 flex flex-col justify-between gap-3"
+                      style={{
+                        backgroundColor: unlocked ? 'rgba(250, 204, 21, 0.08)' : '#141c2b',
+                        border: unlocked
+                          ? '1px solid rgba(250, 204, 21, 0.5)'
+                          : '1px solid rgba(255,255,255,0.08)',
+                      }}
+                    >
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-mono-num uppercase tracking-wider">
+                          <span className="text-sky-300 font-bold">{def.category}</span>
+                          <span className={unlocked ? 'text-amber-300 font-bold' : 'text-slate-400'}>
+                            {unlocked ? 'UNLOCKED' : 'LOCKED'}
+                          </span>
+                        </div>
+                        <h3 className="text-base font-bold text-white leading-snug">{def.title}</h3>
+                        <p className="text-xs text-slate-300 leading-relaxed">{def.description}</p>
+                      </div>
+
+                      <div className="flex flex-col gap-2.5">
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center justify-between text-[11px] font-mono-num text-slate-400">
+                            <span>Milestone Progress</span>
+                            <span className="text-slate-200">{progressLabel}</span>
+                          </div>
+                          <div className="h-1.5 bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full transition-all duration-300"
+                              style={{
+                                width: `${pct}%`,
+                                backgroundColor: unlocked ? '#facc15' : '#38bdf8',
+                              }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between text-xs font-mono-num pt-1.5 border-t border-white/10">
+                          <span className="text-emerald-400 font-bold">+{formatMoney(def.cashReward)}</span>
+                          <span className="text-amber-300 font-semibold">+{def.xpReward} Career XP</span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
 

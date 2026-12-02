@@ -7,9 +7,12 @@ import { BayPhoneModal } from './components/BayPhoneModal';
 import { CampusModal } from './components/CampusModal';
 import { GameHud } from './components/GameHud';
 import { InventoryModal } from './components/InventoryModal';
+import { NpcChatModal } from './components/NpcChatModal';
 import { GameOverModal, PauseModal } from './components/StatusModals';
 import { TitleScreen } from './components/TitleScreen';
+import { applyAchievementUnlocks } from './game/achievements';
 import { gameAudio } from './game/audio';
+import { DEFAULT_PHOTO_MODE } from './game/combatFeedback';
 import {
   advanceToNextDayMissions,
   buyConsumable,
@@ -32,6 +35,13 @@ import {
   tradeStock,
   useConsumable,
 } from './game/economy';
+import {
+  appendNpcMessage,
+  buildNpcSystemInstruction,
+  clearNpcHistory,
+  selectNpcChatModel,
+  trimChatHistoryForApi,
+} from './game/npcAi';
 import { SanFranciscoEngine } from './game/SanFranciscoEngine';
 import { getDistrictName, PLAYER_SPAWN } from './game/sfMap';
 import {
@@ -41,7 +51,11 @@ import {
   EconomyState,
   GamePhase,
   HudSnapshot,
+  NpcChatMessage,
+  NpcChatTarget,
+  NpcSpeedMode,
   PhoneAppTab,
+  PhotoModeSettings,
   VehicleModelId,
   WeaponId,
 } from './game/types';
@@ -60,6 +74,12 @@ export default function App() {
   const [phoneTab, setPhoneTab] = useState<PhoneAppTab>('missions');
   const [activeCampus, setActiveCampus] = useState<CompanyId>('aether');
   const [muted, setMuted] = useState(false);
+  const [npcChatTarget, setNpcChatTarget] = useState<NpcChatTarget | null>(null);
+  const [npcThreads, setNpcThreads] = useState<Record<string, NpcChatMessage[]>>({});
+  const [npcSpeedMode, setNpcSpeedMode] = useState<NpcSpeedMode>('standard');
+  const [npcSending, setNpcSending] = useState(false);
+  const [npcError, setNpcError] = useState<string | null>(null);
+  const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
 
   const [economy, setEconomy] = useState<EconomyState>(() => createInitialEconomyState());
   const economyRef = useRef<EconomyState>(economy);
@@ -82,12 +102,22 @@ export default function App() {
     vehicleName: '',
     speedMph: 0,
     isSprinting: false,
+    isDrifting: false,
+    speedLinesIntensity: 0,
     activePoliceCount: 0,
     prompt: null,
     activeDialogue: null,
     hitMarker: null,
+    damageNumbers: [],
+    photoMode: { ...DEFAULT_PHOTO_MODE },
     minimapActors: [],
+    nearbyNpcs: [],
   });
+
+  const hudRef = useRef(hud);
+  hudRef.current = hud;
+  const npcThreadsRef = useRef(npcThreads);
+  npcThreadsRef.current = npcThreads;
 
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
@@ -104,11 +134,21 @@ export default function App() {
     engineRef.current?.setOverlayOpen(overlay !== 'none');
   }, [overlay]);
 
+  const prevUnlockedCountRef = useRef(economy.unlockedAchievements.length);
+  useEffect(() => {
+    const count = economy.unlockedAchievements.length;
+    if (count > prevUnlockedCountRef.current) {
+      gameAudio.playCash();
+    }
+    prevUnlockedCountRef.current = count;
+  }, [economy.unlockedAchievements.length]);
+
   const updateEconomy = useCallback((updater: (prev: EconomyState) => EconomyState) => {
     setEconomy((prev) => {
-      const next = updater(prev);
-      economyRef.current = next;
-      return next;
+      const rawNext = updater(prev);
+      const { state: withAchievements } = applyAchievementUnlocks(rawNext);
+      economyRef.current = withAchievements;
+      return withAchievements;
     });
   }, []);
 
@@ -155,6 +195,12 @@ export default function App() {
         setOverlay((curr) => (curr === 'phone' ? 'none' : 'phone'));
         gameAudio.playUiClick();
       },
+      onOpenNpcChat: (target) => {
+        setNpcChatTarget(target);
+        setNpcError(null);
+        setLastFailedPrompt(null);
+        setOverlay('npc_chat');
+      },
       onTogglePause: () => {
         if (overlayRef.current !== 'none') {
           setOverlay('none');
@@ -196,8 +242,13 @@ export default function App() {
 
   const handleRestart = useCallback(() => {
     const fresh = createInitialEconomyState();
+    prevUnlockedCountRef.current = 0;
     economyRef.current = fresh;
     setEconomy(fresh);
+    setNpcThreads({});
+    setNpcChatTarget(null);
+    setNpcError(null);
+    setLastFailedPrompt(null);
     setOverlay('none');
     engineRef.current?.resetRun();
     engineRef.current?.syncEquippedWeaponMesh(fresh.inventory.equippedWeapon);
@@ -205,6 +256,105 @@ export default function App() {
     setPhase('playing');
     engineRef.current?.setPhase('playing');
     gameAudio.playUiClick();
+  }, []);
+
+  const handleOpenNpcChatModal = useCallback(() => {
+    const targets = engineRef.current?.getLocalNpcTargets(5) ?? hudRef.current.nearbyNpcs;
+    const chosen: NpcChatTarget = targets[0] ?? {
+      id: 'ped_0',
+      speaker: 'FiDi Analyst',
+      role: 'civilian',
+      district: hudRef.current.district,
+      distance: 12,
+    };
+    setNpcChatTarget(chosen);
+    setNpcError(null);
+    setLastFailedPrompt(null);
+    setOverlay('npc_chat');
+    gameAudio.playUiClick();
+  }, []);
+
+  const handleSendNpcMessage = useCallback(
+    async (text: string, isRetry = false) => {
+      if (!npcChatTarget || npcSending) return;
+      const trimmed = text.trim();
+      if (!trimmed) return;
+
+      const target = npcChatTarget;
+      const currentThread = npcThreadsRef.current[target.id] ?? [];
+      const historyForApi = trimChatHistoryForApi(currentThread);
+
+      if (!isRetry) {
+        const userMsg: NpcChatMessage = {
+          id: `u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          role: 'user',
+          text: trimmed,
+          createdAt: Date.now(),
+        };
+        setNpcThreads((prev) => appendNpcMessage(prev, target.id, userMsg));
+      }
+
+      setNpcSending(true);
+      setNpcError(null);
+      setLastFailedPrompt(null);
+
+      try {
+        const systemInstruction = buildNpcSystemInstruction(target, {
+          weather: hudRef.current.weather,
+          economy: economyRef.current,
+        });
+        const response = await fetch('/api/npc-chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            npcId: target.id,
+            npcName: target.speaker,
+            systemInstruction,
+            message: trimmed,
+            speedMode: npcSpeedMode,
+            history: historyForApi,
+          }),
+        });
+
+        const payload = (await response.json().catch(() => ({}))) as {
+          reply?: string;
+          model?: string;
+          error?: string;
+        };
+
+        if (!response.ok || !payload.reply) {
+          throw new Error(
+            payload.error || `Request failed with status ${response.status}`,
+          );
+        }
+
+        const modelMsg: NpcChatMessage = {
+          id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          role: 'model',
+          text: payload.reply,
+          model: payload.model ?? selectNpcChatModel(npcSpeedMode).model,
+          createdAt: Date.now(),
+        };
+        setNpcThreads((prev) => appendNpcMessage(prev, target.id, modelMsg));
+        gameAudio.playDialogueChirp(target.role === 'guard' ? 'warning' : 'ambient');
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Unable to reach local NPC comms right now.';
+        setNpcError(msg);
+        setLastFailedPrompt(trimmed);
+      } finally {
+        setNpcSending(false);
+      }
+    },
+    [npcChatTarget, npcSending, npcSpeedMode],
+  );
+
+  const handleClearNpcThread = useCallback((npcId: string) => {
+    setNpcThreads((prev) => clearNpcHistory(prev, npcId));
+    setNpcError(null);
+    setLastFailedPrompt(null);
   }, []);
 
   const handleEquipWeapon = useCallback(
@@ -405,11 +555,41 @@ export default function App() {
             gameAudio.playUiClick();
             setOverlay('phone');
           }}
+          onOpenNpcChat={handleOpenNpcChatModal}
           onCycleWeather={() => {
             const next = engineRef.current?.cycleWeather();
             if (next) {
               setHud((prev) => ({ ...prev, weather: next }));
             }
+          }}
+          onTogglePhotoMode={() => {
+            engineRef.current?.togglePhotoMode();
+          }}
+          onUpdatePhotoMode={(patch: Partial<PhotoModeSettings>) => {
+            engineRef.current?.updatePhotoMode(patch);
+          }}
+          onCapturePhoto={() => {
+            const dataUrl = engineRef.current?.capturePhotoDataUrl();
+            if (!dataUrl) return;
+            const link = document.createElement('a');
+            link.href = dataUrl;
+            link.download = `bayline-sf-${Date.now()}.png`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            gameAudio.playCash();
+            updateEconomy((prev) => ({
+              ...prev,
+              notifications: [
+                ...prev.notifications.slice(-3),
+                {
+                  id: Date.now(),
+                  text: 'Photo captured & saved as PNG',
+                  tone: 'neutral',
+                  createdAt: Date.now(),
+                },
+              ],
+            }));
           }}
           onToggleMute={handleToggleMute}
           onPause={() => setPhase('paused')}
@@ -459,6 +639,35 @@ export default function App() {
           economy={economy}
           onCompleteShift={handleCompleteShift}
           onStealSecret={handleStealSecret}
+          onClose={() => setOverlay('none')}
+        />
+      )}
+
+      {phase === 'playing' && overlay === 'npc_chat' && npcChatTarget && (
+        <NpcChatModal
+          target={npcChatTarget}
+          nearbyNpcs={hud.nearbyNpcs}
+          threads={npcThreads}
+          speedMode={npcSpeedMode}
+          economy={economy}
+          weather={hud.weather}
+          isSending={npcSending}
+          error={npcError}
+          onSelectTarget={(nextTarget) => {
+            setNpcChatTarget(nextTarget);
+            setNpcError(null);
+            setLastFailedPrompt(null);
+          }}
+          onChangeSpeedMode={setNpcSpeedMode}
+          onSendMessage={(text) => {
+            void handleSendNpcMessage(text, false);
+          }}
+          onRetryLast={() => {
+            if (lastFailedPrompt) {
+              void handleSendNpcMessage(lastFailedPrompt, true);
+            }
+          }}
+          onClearThread={handleClearNpcThread}
           onClose={() => setOverlay('none')}
         />
       )}

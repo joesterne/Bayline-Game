@@ -1,6 +1,14 @@
 import { NpcDialogueTone, WeaponId, WeatherState } from './types';
 import { PoliceSirenProfile } from './wanted';
 import {
+  createInitialSoundscapeTimers,
+  SoundscapeCueEvent,
+  SoundscapeEventTimers,
+  SoundscapeProfile,
+  stepSoundscapeEvents,
+  TimeOfDayPeriod,
+} from './soundscape';
+import {
   createInitialWeatherEventTimers,
   stepWeatherAmbientEvents,
   WeatherAmbientAudioProfile,
@@ -41,6 +49,35 @@ class GameAudioEngine {
   private sirenGain: GainNode | null = null;
   private desiredSirenGain = 0;
 
+  // Dynamic district + time-of-day procedural soundscape buses
+  private urbanSource: AudioBufferSourceNode | null = null;
+  private urbanFilter: BiquadFilterNode | null = null;
+  private urbanGain: GainNode | null = null;
+  private hillWindSource: AudioBufferSourceNode | null = null;
+  private hillWindFilter: BiquadFilterNode | null = null;
+  private hillWindLfo: OscillatorNode | null = null;
+  private hillWindLfoGain: GainNode | null = null;
+  private hillWindGain: GainNode | null = null;
+  private waterSource: AudioBufferSourceNode | null = null;
+  private waterFilter: BiquadFilterNode | null = null;
+  private waterLfo: OscillatorNode | null = null;
+  private waterLfoGain: GainNode | null = null;
+  private waterGain: GainNode | null = null;
+  private techHumOscA: OscillatorNode | null = null;
+  private techHumOscB: OscillatorNode | null = null;
+  private techHumFilter: BiquadFilterNode | null = null;
+  private techHumGain: GainNode | null = null;
+
+  private desiredUrbanBustle = 0;
+  private desiredUrbanCutoffHz = 700;
+  private desiredHillWind = 0;
+  private desiredHillWindCutoffHz = 500;
+  private desiredWaterSurf = 0;
+  private desiredTechHum = 0;
+  private activeSoundscapeDistrict = 'none';
+  private activeSoundscapePeriod: TimeOfDayPeriod | 'none' = 'none';
+  private soundscapeTimers: SoundscapeEventTimers = createInitialSoundscapeTimers();
+
   private ensureContext(): AudioContext | null {
     if (this.muted) return null;
     if (typeof window === 'undefined') return null;
@@ -72,6 +109,18 @@ class GameAudioEngine {
       if (this.sirenGain) {
         this.sirenGain.gain.setTargetAtTime(muted ? 0 : this.desiredSirenGain * 0.115, t, 0.08);
       }
+      if (this.urbanGain) {
+        this.urbanGain.gain.setTargetAtTime(muted ? 0 : this.desiredUrbanBustle * 0.038, t, 0.08);
+      }
+      if (this.hillWindGain) {
+        this.hillWindGain.gain.setTargetAtTime(muted ? 0 : this.desiredHillWind * 0.044, t, 0.08);
+      }
+      if (this.waterGain) {
+        this.waterGain.gain.setTargetAtTime(muted ? 0 : this.desiredWaterSurf * 0.042, t, 0.08);
+      }
+      if (this.techHumGain) {
+        this.techHumGain.gain.setTargetAtTime(muted ? 0 : this.desiredTechHum * 0.014, t, 0.08);
+      }
     }
   }
 
@@ -81,6 +130,14 @@ class GameAudioEngine {
 
   public getActiveWeatherTrack(): WeatherState | 'silent' {
     return this.activeWeatherTrack;
+  }
+
+  public getActiveSoundscapeDistrict(): string {
+    return this.activeSoundscapeDistrict;
+  }
+
+  public getActiveSoundscapePeriod(): TimeOfDayPeriod | 'none' {
+    return this.activeSoundscapePeriod;
   }
 
   private getAmbientNoiseBuffer(ctx: AudioContext): AudioBuffer {
@@ -243,6 +300,399 @@ class GameAudioEngine {
       this.windGain?.gain.setTargetAtTime(0, t, 0.16);
       this.rainGain?.gain.setTargetAtTime(0, t, 0.16);
     }
+  }
+
+  private ensureDistrictSoundscapeBeds(ctx: AudioContext): void {
+    const buffer = this.getAmbientNoiseBuffer(ctx);
+    const t = ctx.currentTime;
+
+    if (!this.urbanSource) {
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(700, t);
+      filter.Q.value = 0.85;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0, t);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(t);
+
+      this.urbanSource = src;
+      this.urbanFilter = filter;
+      this.urbanGain = gain;
+    }
+
+    if (!this.hillWindSource) {
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(500, t);
+      filter.Q.value = 2.6;
+
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(0.13, t);
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.setValueAtTime(140, t);
+      lfo.connect(lfoGain);
+      lfoGain.connect(filter.frequency);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0, t);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(t);
+      lfo.start(t);
+
+      this.hillWindSource = src;
+      this.hillWindFilter = filter;
+      this.hillWindLfo = lfo;
+      this.hillWindLfoGain = lfoGain;
+      this.hillWindGain = gain;
+    }
+
+    if (!this.waterSource) {
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(460, t);
+      filter.Q.value = 0.9;
+
+      // Gentle bay wave swell modulation on filter cutoff
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(0.21, t);
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.setValueAtTime(175, t);
+      lfo.connect(lfoGain);
+      lfoGain.connect(filter.frequency);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0, t);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(t);
+      lfo.start(t);
+
+      this.waterSource = src;
+      this.waterFilter = filter;
+      this.waterLfo = lfo;
+      this.waterLfoGain = lfoGain;
+      this.waterGain = gain;
+    }
+
+    if (!this.techHumOscA) {
+      const oscA = ctx.createOscillator();
+      const oscB = ctx.createOscillator();
+      oscA.type = 'triangle';
+      oscB.type = 'sine';
+      oscA.frequency.setValueAtTime(55, t);
+      oscB.frequency.setValueAtTime(110, t);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(145, t);
+      filter.Q.value = 0.8;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0, t);
+
+      oscA.connect(filter);
+      oscB.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+
+      oscA.start(t);
+      oscB.start(t);
+
+      this.techHumOscA = oscA;
+      this.techHumOscB = oscB;
+      this.techHumFilter = filter;
+      this.techHumGain = gain;
+    }
+  }
+
+  /**
+   * Dynamically crossfades multi-layered procedural soundscapes driven by the
+   * player's current San Francisco district and time of day, and triggers
+   * district-specific atmospheric one-shot cues.
+   */
+  public updateDistrictSoundscape(
+    profile: SoundscapeProfile,
+    weather: WeatherState,
+    dt: number,
+  ): void {
+    this.desiredUrbanBustle = profile.active ? profile.urbanBustleGain : 0;
+    this.desiredUrbanCutoffHz = profile.urbanCutoffHz;
+    this.desiredHillWind = profile.active ? profile.hillWindGain : 0;
+    this.desiredHillWindCutoffHz = profile.windCutoffHz;
+    this.desiredWaterSurf = profile.active ? profile.waterSurfGain : 0;
+    this.desiredTechHum = profile.active ? profile.techHumGain : 0;
+    this.activeSoundscapeDistrict = profile.active ? profile.district : 'none';
+    this.activeSoundscapePeriod = profile.active ? profile.period : 'none';
+
+    const tc = Math.max(0.15, profile.fadeTimeSec);
+
+    if (!profile.active) {
+      if (this.ctx) {
+        const t = this.ctx.currentTime;
+        this.urbanGain?.gain.setTargetAtTime(0, t, tc);
+        this.hillWindGain?.gain.setTargetAtTime(0, t, tc);
+        this.waterGain?.gain.setTargetAtTime(0, t, tc);
+        this.techHumGain?.gain.setTargetAtTime(0, t, tc);
+      }
+      return;
+    }
+
+    const step = stepSoundscapeEvents(
+      profile.district,
+      profile.period,
+      weather,
+      this.soundscapeTimers,
+      dt,
+    );
+    this.soundscapeTimers = step.nextTimers;
+
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+
+    this.ensureDistrictSoundscapeBeds(this.ctx);
+    const t = this.ctx.currentTime;
+
+    this.urbanGain?.gain.setTargetAtTime(this.desiredUrbanBustle * 0.038, t, tc);
+    this.urbanFilter?.frequency.setTargetAtTime(this.desiredUrbanCutoffHz, t, 0.55);
+    this.hillWindGain?.gain.setTargetAtTime(this.desiredHillWind * 0.044, t, tc);
+    this.hillWindFilter?.frequency.setTargetAtTime(this.desiredHillWindCutoffHz, t, 0.6);
+    this.waterGain?.gain.setTargetAtTime(this.desiredWaterSurf * 0.042, t, tc);
+    this.techHumGain?.gain.setTargetAtTime(this.desiredTechHum * 0.014, t, tc);
+
+    if (step.event) {
+      this.triggerSoundscapeCue(step.event);
+    }
+  }
+
+  public stopDistrictSoundscape(): void {
+    this.desiredUrbanBustle = 0;
+    this.desiredHillWind = 0;
+    this.desiredWaterSurf = 0;
+    this.desiredTechHum = 0;
+    this.activeSoundscapeDistrict = 'none';
+    this.activeSoundscapePeriod = 'none';
+    if (this.ctx) {
+      const t = this.ctx.currentTime;
+      this.urbanGain?.gain.setTargetAtTime(0, t, 0.16);
+      this.hillWindGain?.gain.setTargetAtTime(0, t, 0.16);
+      this.waterGain?.gain.setTargetAtTime(0, t, 0.16);
+      this.techHumGain?.gain.setTargetAtTime(0, t, 0.16);
+    }
+  }
+
+  private triggerSoundscapeCue(event: SoundscapeCueEvent): void {
+    switch (event) {
+      case 'traffic_chime':
+        this.playDistrictTrafficChime();
+        break;
+      case 'cable_car_bell':
+        this.playCableCarBell();
+        break;
+      case 'seagull':
+        this.playSeagullCall();
+        break;
+      case 'birdsong':
+        this.playBirdsongChirp();
+        break;
+      case 'night_cricket':
+        this.playNightCricket();
+        break;
+      case 'street_chord':
+        this.playStreetChord();
+        break;
+    }
+  }
+
+  private playDistrictTrafficChime(): void {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+
+    // Distant muted downtown horn or pedestrian crosswalk chirp
+    if (Math.random() < 0.52) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1680, t);
+      osc.frequency.exponentialRampToValueAtTime(920, t + 0.055);
+      gain.gain.setValueAtTime(0.0008, t);
+      gain.gain.linearRampToValueAtTime(0.018, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0005, t + 0.07);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.08);
+      return;
+    }
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(680, t);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0006, t);
+    gain.gain.linearRampToValueAtTime(0.016, t + 0.03);
+    gain.gain.setValueAtTime(0.014, t + 0.14);
+    gain.gain.exponentialRampToValueAtTime(0.0005, t + 0.24);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+
+    [311, 392].forEach((freq) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq * (0.98 + Math.random() * 0.04), t);
+      osc.connect(filter);
+      osc.start(t);
+      osc.stop(t + 0.25);
+    });
+  }
+
+  private playCableCarBell(): void {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+
+    // Iconic two-tap San Francisco brass cable car bell ("ding-ding!")
+    [0, 0.22].forEach((offset) => {
+      [880, 1345].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, t + offset);
+        gain.gain.setValueAtTime(0.0008, t + offset);
+        gain.gain.linearRampToValueAtTime(idx === 0 ? 0.022 : 0.012, t + offset + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0004, t + offset + 0.42);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t + offset);
+        osc.stop(t + offset + 0.44);
+      });
+    });
+  }
+
+  private playSeagullCall(): void {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+
+    [0, 0.28].forEach((offset, idx) => {
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+
+      osc.type = 'triangle';
+      const base = idx === 0 ? 1520 : 1380;
+      osc.frequency.setValueAtTime(base, t + offset);
+      osc.frequency.linearRampToValueAtTime(base + 340, t + offset + 0.06);
+      osc.frequency.exponentialRampToValueAtTime(base * 0.72, t + offset + 0.22);
+
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(1600, t + offset);
+      filter.Q.value = 1.8;
+
+      gain.gain.setValueAtTime(0.0006, t + offset);
+      gain.gain.linearRampToValueAtTime(0.016, t + offset + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.0005, t + offset + 0.23);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t + offset);
+      osc.stop(t + offset + 0.24);
+    });
+  }
+
+  private playBirdsongChirp(): void {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+
+    const notes = [2150, 2680, 2420];
+    notes.forEach((freq, idx) => {
+      const start = t + idx * 0.095;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.18, start + 0.05);
+      gain.gain.setValueAtTime(0.0005, start);
+      gain.gain.linearRampToValueAtTime(0.014, start + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0004, start + 0.075);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.08);
+    });
+  }
+
+  private playNightCricket(): void {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+
+    // Three delicate high-frequency nighttime cricket pulses
+    [0, 0.065, 0.13].forEach((offset) => {
+      const start = t + offset;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(4180, start);
+      gain.gain.setValueAtTime(0.0004, start);
+      gain.gain.linearRampToValueAtTime(0.009, start + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0004, start + 0.042);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.048);
+    });
+  }
+
+  private playStreetChord(): void {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+
+    // Warm muted neighborhood electric-guitar / Rhodes chord bloom
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(920, t);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0006, t);
+    gain.gain.linearRampToValueAtTime(0.014, t + 0.05);
+    gain.gain.exponentialRampToValueAtTime(0.0004, t + 0.95);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+
+    [220, 277.18, 329.63, 415.3].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t + idx * 0.025);
+      osc.connect(filter);
+      osc.start(t + idx * 0.025);
+      osc.stop(t + 1.0);
+    });
   }
 
   public setRainAmbience(intensity: number): void {

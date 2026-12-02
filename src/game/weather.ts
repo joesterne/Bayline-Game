@@ -369,3 +369,70 @@ export function stepWeatherAmbientEvents(
   return { event: null, nextTimers: next };
 }
 
+export interface HudWeatherTheme {
+  state: WeatherState;
+  panelBg: string;
+  panelBorder: string;
+  panelShadow: string;
+  weatherButtonBorder: string;
+  weatherLabelColor: string;
+  accentColor: string;
+  vignetteGradient: string;
+  topEdgeGlow: string;
+  hasFogDrift: boolean;
+  hasRainStreaks: boolean;
+}
+
+export const HUD_WEATHER_THEMES: Record<WeatherState, HudWeatherTheme> = {
+  clear: {
+    state: 'clear',
+    panelBg: 'rgba(18, 14, 16, 0.88)',
+    panelBorder: 'rgba(251, 191, 36, 0.24)',
+    panelShadow: '0 8px 24px rgba(18, 11, 4, 0.52)',
+    weatherButtonBorder: 'rgba(251, 191, 36, 0.42)',
+    weatherLabelColor: '#fcd34d',
+    accentColor: '#f59e0b',
+    vignetteGradient:
+      'radial-gradient(ellipse at 50% 42%, rgba(251, 191, 36, 0.0) 48%, rgba(245, 158, 11, 0.11) 100%)',
+    topEdgeGlow:
+      'linear-gradient(180deg, rgba(251, 191, 36, 0.10) 0%, rgba(251, 191, 36, 0) 100%)',
+    hasFogDrift: false,
+    hasRainStreaks: false,
+  },
+  foggy: {
+    state: 'foggy',
+    panelBg: 'rgba(20, 28, 38, 0.90)',
+    panelBorder: 'rgba(203, 213, 225, 0.30)',
+    panelShadow: '0 8px 26px rgba(15, 23, 42, 0.56)',
+    weatherButtonBorder: 'rgba(203, 213, 225, 0.48)',
+    weatherLabelColor: '#e2e8f0',
+    accentColor: '#94a3b8',
+    vignetteGradient:
+      'radial-gradient(ellipse at 50% 50%, rgba(203, 213, 225, 0.0) 42%, rgba(148, 163, 184, 0.24) 100%)',
+    topEdgeGlow:
+      'linear-gradient(180deg, rgba(203, 213, 225, 0.18) 0%, rgba(203, 213, 225, 0) 100%)',
+    hasFogDrift: true,
+    hasRainStreaks: false,
+  },
+  rainy: {
+    state: 'rainy',
+    panelBg: 'rgba(8, 16, 30, 0.92)',
+    panelBorder: 'rgba(56, 189, 248, 0.34)',
+    panelShadow: '0 8px 28px rgba(2, 12, 28, 0.68)',
+    weatherButtonBorder: 'rgba(56, 189, 248, 0.52)',
+    weatherLabelColor: '#38bdf8',
+    accentColor: '#0ea5e9',
+    vignetteGradient:
+      'radial-gradient(ellipse at 50% 48%, rgba(14, 165, 233, 0.0) 44%, rgba(7, 28, 56, 0.38) 100%)',
+    topEdgeGlow:
+      'linear-gradient(180deg, rgba(56, 189, 248, 0.16) 0%, rgba(15, 23, 42, 0) 100%)',
+    hasFogDrift: false,
+    hasRainStreaks: true,
+  },
+};
+
+export function getHudWeatherTheme(weather: WeatherState): HudWeatherTheme {
+  return HUD_WEATHER_THEMES[weather] ?? HUD_WEATHER_THEMES.clear;
+}
+
+

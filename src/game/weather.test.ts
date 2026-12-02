@@ -5,6 +5,7 @@ import {
   computeWeatherAmbientAudioProfile,
   createBlendedWeather,
   createInitialWeatherEventTimers,
+  getHudWeatherTheme,
   nextWeatherState,
   stepWeatherAmbientEvents,
   WEATHER_PROFILES,
@@ -102,5 +103,29 @@ test('stepWeatherAmbientEvents schedules thunder in rain and wind gusts/foghorns
   assert.ok(rainEvents.includes('thunder'), 'rainy weather triggers distant thunder');
   assert.ok(rainEvents.includes('wind_gust'), 'rainy weather triggers occasional wind gusts');
   assert.ok(!rainEvents.includes('foghorn'), 'rainy weather does not trigger foghorn');
+});
+
+test('getHudWeatherTheme returns distinct visual palettes and overlays for clear, foggy, and rainy', () => {
+  const clear = getHudWeatherTheme('clear');
+  const foggy = getHudWeatherTheme('foggy');
+  const rainy = getHudWeatherTheme('rainy');
+
+  assert.equal(clear.state, 'clear');
+  assert.equal(clear.hasFogDrift, false);
+  assert.equal(clear.hasRainStreaks, false);
+
+  assert.equal(foggy.state, 'foggy');
+  assert.equal(foggy.hasFogDrift, true);
+  assert.equal(foggy.hasRainStreaks, false);
+
+  assert.equal(rainy.state, 'rainy');
+  assert.equal(rainy.hasFogDrift, false);
+  assert.equal(rainy.hasRainStreaks, true);
+
+  assert.notEqual(clear.panelBg, foggy.panelBg);
+  assert.notEqual(foggy.panelBg, rainy.panelBg);
+  assert.notEqual(clear.panelBorder, rainy.panelBorder);
+  assert.notEqual(clear.vignetteGradient, foggy.vignetteGradient);
+  assert.notEqual(foggy.vignetteGradient, rainy.vignetteGradient);
 });
 

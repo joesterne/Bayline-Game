@@ -1,8 +1,8 @@
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
-export type ActiveOverlay = 'none' | 'inventory' | 'phone' | 'campus';
+export type ActiveOverlay = 'none' | 'inventory' | 'phone' | 'campus' | 'npc_chat';
 
-export type PhoneAppTab = 'missions' | 'news' | 'careers' | 'stocks' | 'realty' | 'motors' | 'armory';
+export type PhoneAppTab = 'missions' | 'news' | 'badges' | 'careers' | 'stocks' | 'realty' | 'motors' | 'armory';
 
 export type WeaponId = 'fists' | 'taser' | 'pistol' | 'carbine' | 'emp';
 
@@ -219,6 +219,9 @@ export interface EconomyState {
   secretsStolenTotal: number;
   guardsNeutralized: number;
   hospitalVisits: number;
+  tradesExecutedTotal: number;
+  driftSecondsTotal: number;
+  unlockedAchievements: string[];
   gameTimeMinutes: number; // 0..1440 (starts at 16:30 golden hour = 990)
   newsFeed: NewsArticle[];
   unreadNewsCount: number;
@@ -271,6 +274,45 @@ export interface HitMarkerState {
   intensity: number; // 0..1 remaining flash intensity
 }
 
+export type NpcSpeedMode = 'standard' | 'fast';
+
+export interface NpcChatTarget {
+  id: string;
+  speaker: string;
+  role: NpcRole;
+  district: string;
+  distance: number;
+}
+
+export interface NpcChatMessage {
+  id: string;
+  role: 'user' | 'model';
+  text: string;
+  model?: string;
+  createdAt: number;
+}
+
+export interface FloatingDamageNumber {
+  id: number;
+  amount: number;
+  screenX: number; // viewport % 0..100
+  screenY: number; // viewport % 0..100
+  life: number;
+  maxLife: number;
+  kind: HitMarkerKind;
+  isCrit: boolean;
+}
+
+export type PhotoFilterPreset = 'clean' | 'noir' | 'chrome' | 'cinema';
+
+export interface PhotoModeSettings {
+  active: boolean;
+  fov: number;
+  rollDeg: number;
+  filter: PhotoFilterPreset;
+  hideHud: boolean;
+}
+
 export interface HudSnapshot {
   playerX: number;
   playerZ: number;
@@ -281,10 +323,15 @@ export interface HudSnapshot {
   vehicleName: string;
   speedMph: number;
   isSprinting: boolean;
+  isDrifting: boolean;
+  speedLinesIntensity: number;
   activePoliceCount: number;
   prompt: InteractPrompt | null;
   activeDialogue: NpcDialogueLine | null;
   hitMarker: HitMarkerState | null;
+  damageNumbers: FloatingDamageNumber[];
+  photoMode: PhotoModeSettings;
   minimapActors: MinimapActor[];
+  nearbyNpcs: NpcChatTarget[];
 }
 

@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { PHOTO_FILTER_PRESETS } from '../game/combatFeedback';
 import { formatMoney, WEAPONS } from '../game/economy';
-import { EconomyState, HudSnapshot, WeaponId } from '../game/types';
-import { WEATHER_PROFILES } from '../game/weather';
+import { EconomyState, HudSnapshot, PhotoModeSettings, WeaponId } from '../game/types';
+import { getHudWeatherTheme, WEATHER_PROFILES } from '../game/weather';
 import { Minimap } from './Minimap';
 import { WantedLevelIndicator } from './WantedLevelIndicator';
 
@@ -12,7 +13,11 @@ interface GameHudProps {
   onEquipWeapon: (w: WeaponId) => void;
   onOpenInventory: () => void;
   onOpenPhone: () => void;
+  onOpenNpcChat: () => void;
   onCycleWeather: () => void;
+  onTogglePhotoMode: () => void;
+  onUpdatePhotoMode: (patch: Partial<PhotoModeSettings>) => void;
+  onCapturePhoto: () => void;
   onToggleMute: () => void;
   onPause: () => void;
 }
@@ -33,7 +38,11 @@ export const GameHud: React.FC<GameHudProps> = ({
   onEquipWeapon,
   onOpenInventory,
   onOpenPhone,
+  onOpenNpcChat,
   onCycleWeather,
+  onTogglePhotoMode,
+  onUpdatePhotoMode,
+  onCapturePhoto,
   onToggleMute,
   onPause,
 }) => {
@@ -63,9 +72,279 @@ export const GameHud: React.FC<GameHudProps> = ({
   const armorPct = Math.max(0, Math.min(100, (economy.vitals.armor / economy.vitals.maxArmor) * 100));
   const lowHp = hpPct <= 28;
   const claimableMissions = economy.dailyMissions.filter((m) => m.status === 'completed').length;
+  const weatherTheme = useMemo(() => getHudWeatherTheme(hud.weather), [hud.weather]);
+
+  const photoActive = hud.photoMode.active;
+
+  if (photoActive) {
+    return (
+      <div className="fixed inset-0 z-10 pointer-events-none select-none">
+        {hud.photoMode.hideHud ? (
+          <div className="fixed bottom-5 right-5 flex items-center gap-2 pointer-events-auto">
+            <button
+              type="button"
+              onClick={() => onUpdatePhotoMode({ hideHud: false })}
+              className="h-9 px-3 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer"
+              style={{
+                backgroundColor: 'rgba(10, 14, 22, 0.88)',
+                border: '1px solid rgba(255,255,255,0.18)',
+              }}
+            >
+              Show Controls [H]
+            </button>
+            <button
+              type="button"
+              onClick={onCapturePhoto}
+              className="h-9 px-3.5 text-xs font-semibold text-white hover:bg-[#eb6942] transition-colors cursor-pointer"
+              style={{
+                backgroundColor: '#e05a33',
+                border: '1px solid rgba(255,255,255,0.2)',
+              }}
+            >
+              Capture PNG
+            </button>
+          </div>
+        ) : (
+          <div
+            data-testid="photo-mode-dock"
+            className="fixed bottom-5 left-1/2 -translate-x-1/2 w-[min(94vw,840px)] px-4 py-3 flex flex-col gap-3 pointer-events-auto"
+            style={{
+              backgroundColor: 'rgba(10, 14, 22, 0.92)',
+              border: '1px solid rgba(255,255,255,0.16)',
+              boxShadow: '0 14px 36px rgba(0, 0, 0, 0.65)',
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2">
+              <div className="flex items-baseline gap-2.5">
+                <span className="font-display text-lg font-bold tracking-wide text-white uppercase">
+                  Photo Mode
+                </span>
+                <span className="text-[11px] font-mono-num text-slate-400">
+                  WASD Fly · E / Q Elevation · Drag Orbit · Shift Boost
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onUpdatePhotoMode({ hideHud: true })}
+                  className="px-2.5 py-1 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Hide HUD [H]
+                </button>
+                <button
+                  type="button"
+                  onClick={onCapturePhoto}
+                  data-testid="photo-capture-btn"
+                  className="px-3 py-1 text-xs font-semibold text-white bg-[#e05a33] hover:bg-[#eb6942] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Capture PNG
+                </button>
+                <button
+                  type="button"
+                  onClick={onTogglePhotoMode}
+                  data-testid="photo-exit-btn"
+                  className="px-2.5 py-1 text-xs font-semibold text-slate-200 bg-slate-800 hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Exit [F8]
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-12 items-center gap-3">
+              <label className="md:col-span-3 flex items-center gap-2 text-xs text-slate-300">
+                <span className="w-8 font-mono-num text-slate-400">FOV</span>
+                <input
+                  type="range"
+                  min={30}
+                  max={95}
+                  step={1}
+                  value={hud.photoMode.fov}
+                  onChange={(e) => onUpdatePhotoMode({ fov: Number(e.target.value) })}
+                  className="flex-1 accent-[#e05a33] cursor-pointer"
+                />
+                <span className="w-8 text-right font-mono-num text-white">{hud.photoMode.fov}°</span>
+              </label>
+
+              <label className="md:col-span-3 flex items-center gap-2 text-xs text-slate-300">
+                <span className="w-8 font-mono-num text-slate-400">TILT</span>
+                <input
+                  type="range"
+                  min={-20}
+                  max={20}
+                  step={1}
+                  value={hud.photoMode.rollDeg}
+                  onChange={(e) => onUpdatePhotoMode({ rollDeg: Number(e.target.value) })}
+                  className="flex-1 accent-[#e05a33] cursor-pointer"
+                />
+                <span className="w-9 text-right font-mono-num text-white">{hud.photoMode.rollDeg}°</span>
+              </label>
+
+              <div className="md:col-span-6 flex flex-wrap items-center justify-end gap-1.5">
+                {PHOTO_FILTER_PRESETS.map((preset) => {
+                  const active = hud.photoMode.filter === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => onUpdatePhotoMode({ filter: preset.id })}
+                      className={`px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-slate-800/90 text-slate-200 hover:bg-slate-700'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
-    <div className="fixed inset-0 z-10 pointer-events-none select-none">
+    <div
+      data-testid="game-hud"
+      data-weather-theme={hud.weather}
+      className="fixed inset-0 z-10 pointer-events-none select-none"
+    >
+      {/* Dynamic Weather HUD Tint & Perimeter Atmospheric Overlay */}
+      <div
+        data-testid="hud-weather-overlay"
+        data-weather={hud.weather}
+        aria-hidden="true"
+        className="fixed inset-0 pointer-events-none transition-opacity duration-500"
+        style={{ background: weatherTheme.vignetteGradient }}
+      >
+        <div
+          className="absolute inset-x-0 top-0 h-[16%] pointer-events-none"
+          style={{ background: weatherTheme.topEdgeGlow }}
+        />
+
+        {weatherTheme.hasFogDrift && (
+          <div
+            data-testid="hud-weather-fog"
+            className="absolute inset-0 pointer-events-none"
+          >
+            <div
+              className="absolute inset-x-0 top-0 h-[18%]"
+              style={{
+                background:
+                  'linear-gradient(180deg, rgba(226, 232, 240, 0.22) 0%, rgba(203, 213, 225, 0.08) 55%, rgba(203, 213, 225, 0) 100%)',
+              }}
+            />
+            <div
+              className="absolute inset-x-0 bottom-0 h-[16%]"
+              style={{
+                background:
+                  'linear-gradient(0deg, rgba(203, 213, 225, 0.18) 0%, rgba(148, 163, 184, 0.06) 55%, rgba(148, 163, 184, 0) 100%)',
+              }}
+            />
+          </div>
+        )}
+
+        {weatherTheme.hasRainStreaks && (
+          <svg
+            data-testid="hud-weather-rain"
+            className="absolute inset-0 w-full h-full pointer-events-none"
+            viewBox="0 0 1000 1000"
+            preserveAspectRatio="none"
+          >
+            {[
+              { x: 44, y: 58, len: 52, op: 0.22 },
+              { x: 108, y: 120, len: 68, op: 0.18 },
+              { x: 172, y: 42, len: 48, op: 0.2 },
+              { x: 855, y: 74, len: 56, op: 0.22 },
+              { x: 928, y: 142, len: 64, op: 0.24 },
+              { x: 782, y: 38, len: 44, op: 0.16 },
+              { x: 64, y: 825, len: 58, op: 0.2 },
+              { x: 145, y: 892, len: 46, op: 0.17 },
+              { x: 874, y: 834, len: 62, op: 0.22 },
+              { x: 942, y: 765, len: 50, op: 0.18 },
+            ].map((s, idx) => (
+              <line
+                key={idx}
+                x1={s.x}
+                y1={s.y}
+                x2={s.x - s.len * 0.22}
+                y2={s.y + s.len}
+                stroke="#7dd3fc"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeOpacity={s.op}
+              />
+            ))}
+          </svg>
+        )}
+      </div>
+
+      {/* Radial Speed Lines overlay during high-speed driving, drifting & sprinting */}
+      {hud.speedLinesIntensity > 0.02 && (
+        <svg
+          data-testid="hud-speed-lines"
+          className="fixed inset-0 w-full h-full pointer-events-none"
+          viewBox="0 0 1000 1000"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+          style={{ opacity: Math.min(0.72, hud.speedLinesIntensity * 0.72) }}
+        >
+          {Array.from({ length: 24 }, (_, idx) => {
+            const angle = (idx / 24) * Math.PI * 2;
+            const innerR = 370 + (idx % 3) * 28;
+            const outerR = 690;
+            const x1 = 500 + Math.cos(angle) * innerR;
+            const y1 = 500 + Math.sin(angle) * innerR;
+            const x2 = 500 + Math.cos(angle) * outerR;
+            const y2 = 500 + Math.sin(angle) * outerR;
+            return (
+              <line
+                key={idx}
+                x1={x1.toFixed(1)}
+                y1={y1.toFixed(1)}
+                x2={x2.toFixed(1)}
+                y2={y2.toFixed(1)}
+                stroke={hud.isDrifting ? '#fcd34d' : '#e2e8f0'}
+                strokeWidth={idx % 2 === 0 ? '2.2' : '1.3'}
+                strokeOpacity={idx % 2 === 0 ? '0.65' : '0.42'}
+              />
+            );
+          })}
+        </svg>
+      )}
+
+      {/* World-Projected Floating Damage Numbers */}
+      {hud.damageNumbers.length > 0 && (
+        <div data-testid="hud-damage-numbers" className="fixed inset-0 pointer-events-none overflow-hidden">
+          {hud.damageNumbers.map((d) => {
+            const lifeRatio = Math.max(0, Math.min(1, d.life / Math.max(0.05, d.maxLife)));
+            const isKill = d.kind === 'kill';
+            const isKnock = d.kind === 'knockdown';
+            const color = isKill ? '#f87171' : isKnock || d.isCrit ? '#fb923c' : '#ffffff';
+            const scale = isKill ? 1.24 : isKnock || d.isCrit ? 1.12 : 0.96;
+            return (
+              <div
+                key={d.id}
+                className="absolute -translate-x-1/2 -translate-y-1/2 font-mono-num font-extrabold hud-stroke leading-none"
+                style={{
+                  left: `${d.screenX.toFixed(2)}%`,
+                  top: `${d.screenY.toFixed(2)}%`,
+                  opacity: Math.min(1, lifeRatio * 1.45),
+                  color,
+                  fontSize: isKill ? '22px' : isKnock ? '19px' : '16px',
+                  transform: `translate(-50%, -50%) scale(${scale})`,
+                }}
+              >
+                -{d.amount}
+                {isKill ? ' KO' : ''}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {/* Low-HP critical peripheral red vignette */}
       {lowHp && (
         <div
@@ -102,7 +381,11 @@ export const GameHud: React.FC<GameHudProps> = ({
             {formatClock(economy.gameTimeMinutes)}
           </span>
           <span className="text-slate-300/70 text-xs" aria-hidden="true">·</span>
-          <span data-testid="hud-weather-label" className="text-xs font-semibold text-amber-200">
+          <span
+            data-testid="hud-weather-label"
+            className="text-xs font-semibold transition-colors duration-300"
+            style={{ color: weatherTheme.weatherLabelColor }}
+          >
             {WEATHER_PROFILES[hud.weather].label}
           </span>
         </div>
@@ -144,8 +427,9 @@ export const GameHud: React.FC<GameHudProps> = ({
             }}
             className="h-9 px-3 flex items-center gap-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             style={{
-              backgroundColor: 'rgba(10, 14, 22, 0.9)',
-              border: '1px solid rgba(255,255,255,0.15)',
+              backgroundColor: weatherTheme.panelBg,
+              border: `1px solid ${weatherTheme.weatherButtonBorder}`,
+              boxShadow: weatherTheme.panelShadow,
             }}
           >
             {hud.weather === 'clear' && (
@@ -180,6 +464,27 @@ export const GameHud: React.FC<GameHudProps> = ({
           <button
             type="button"
             tabIndex={-1}
+            aria-label="Open Local NPC AI Chat"
+            data-testid="hud-npc-ai-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenNpcChat();
+            }}
+            className="h-9 px-3 flex items-center gap-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            style={{
+              backgroundColor: 'rgba(10, 14, 22, 0.9)',
+              border: '1px solid rgba(56, 189, 248, 0.35)',
+            }}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" strokeWidth="2">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
+            <span>NPC AI [N]</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
             aria-label="Open Inventory"
             onClick={(e) => {
               e.currentTarget.blur();
@@ -187,8 +492,8 @@ export const GameHud: React.FC<GameHudProps> = ({
             }}
             className="h-9 px-3 flex items-center gap-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             style={{
-              backgroundColor: 'rgba(10, 14, 22, 0.9)',
-              border: '1px solid rgba(255,255,255,0.15)',
+              backgroundColor: weatherTheme.panelBg,
+              border: `1px solid ${weatherTheme.panelBorder}`,
             }}
           >
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -228,6 +533,28 @@ export const GameHud: React.FC<GameHudProps> = ({
           <button
             type="button"
             tabIndex={-1}
+            aria-label="Toggle Photo Mode"
+            data-testid="hud-photo-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onTogglePhotoMode();
+            }}
+            className="h-9 px-3 flex items-center gap-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            style={{
+              backgroundColor: weatherTheme.panelBg,
+              border: `1px solid ${weatherTheme.panelBorder}`,
+            }}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" strokeWidth="2">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+              <circle cx="12" cy="13" r="4" />
+            </svg>
+            <span>Photo [F8]</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
             aria-label={muted ? 'Unmute Audio' : 'Mute Audio'}
             onClick={(e) => {
               e.currentTarget.blur();
@@ -235,8 +562,8 @@ export const GameHud: React.FC<GameHudProps> = ({
             }}
             className="w-9 h-9 flex items-center justify-center text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
             style={{
-              backgroundColor: 'rgba(10, 14, 22, 0.9)',
-              border: '1px solid rgba(255,255,255,0.15)',
+              backgroundColor: weatherTheme.panelBg,
+              border: `1px solid ${weatherTheme.panelBorder}`,
             }}
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -259,8 +586,8 @@ export const GameHud: React.FC<GameHudProps> = ({
             }}
             className="w-9 h-9 flex items-center justify-center text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
             style={{
-              backgroundColor: 'rgba(10, 14, 22, 0.9)',
-              border: '1px solid rgba(255,255,255,0.15)',
+              backgroundColor: weatherTheme.panelBg,
+              border: `1px solid ${weatherTheme.panelBorder}`,
             }}
           >
             <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
@@ -287,10 +614,11 @@ export const GameHud: React.FC<GameHudProps> = ({
 
         {/* Active Weapon & Quick-Switch Bar */}
         <div
-          className="px-3 py-2 flex flex-col items-end gap-1.5 pointer-events-auto"
+          className="px-3 py-2 flex flex-col items-end gap-1.5 pointer-events-auto transition-colors duration-300"
           style={{
-            backgroundColor: 'rgba(10, 14, 22, 0.88)',
-            border: '1px solid rgba(255,255,255,0.13)',
+            backgroundColor: weatherTheme.panelBg,
+            border: `1px solid ${weatherTheme.panelBorder}`,
+            boxShadow: weatherTheme.panelShadow,
           }}
         >
           <div className="flex items-baseline gap-2.5">
@@ -342,10 +670,11 @@ export const GameHud: React.FC<GameHudProps> = ({
 
         {/* Vitality Bars with Delayed Ghost Trail */}
         <div
-          className="p-2 flex flex-col gap-1.5"
+          className="p-2 flex flex-col gap-1.5 transition-colors duration-300"
           style={{
-            backgroundColor: 'rgba(10, 14, 22, 0.9)',
-            border: '1px solid rgba(255,255,255,0.14)',
+            backgroundColor: weatherTheme.panelBg,
+            border: `1px solid ${weatherTheme.panelBorder}`,
+            boxShadow: weatherTheme.panelShadow,
           }}
         >
           {/* Health Bar */}
@@ -421,7 +750,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 ? 'rgba(12, 24, 46, 0.94)'
                 : hud.activeDialogue.tone === 'wanted'
                   ? 'rgba(46, 16, 16, 0.94)'
-                  : 'rgba(10, 14, 22, 0.92)',
+                  : weatherTheme.panelBg,
             border:
               hud.activeDialogue.tone === 'police'
                 ? '1px solid rgba(96, 165, 250, 0.45)'
@@ -429,8 +758,8 @@ export const GameHud: React.FC<GameHudProps> = ({
                   ? '1px solid rgba(248, 113, 113, 0.45)'
                   : hud.activeDialogue.tone === 'warning'
                     ? '1px solid rgba(251, 191, 36, 0.4)'
-                    : '1px solid rgba(255, 255, 255, 0.18)',
-            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.55)',
+                    : `1px solid ${weatherTheme.panelBorder}`,
+            boxShadow: weatherTheme.panelShadow,
           }}
         >
           <div className="flex items-center justify-between gap-3">
@@ -473,11 +802,11 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* BOTTOM-CENTER: Contextual Interact Prompt */}
       {hud.prompt && (
         <div
-          className="fixed bottom-8 left-1/2 -translate-x-1/2 px-5 py-2.5 flex items-center gap-3.5"
+          className="fixed bottom-8 left-1/2 -translate-x-1/2 px-5 py-2.5 flex items-center gap-3.5 transition-colors duration-300"
           style={{
-            backgroundColor: 'rgba(10, 14, 22, 0.92)',
-            border: '1px solid rgba(255,255,255,0.2)',
-            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
+            backgroundColor: weatherTheme.panelBg,
+            border: `1px solid ${weatherTheme.panelBorder}`,
+            boxShadow: weatherTheme.panelShadow,
           }}
         >
           <span className="w-7 h-7 flex items-center justify-center bg-[#e05a33] text-white font-mono-num text-sm font-bold">
@@ -575,15 +904,28 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* BOTTOM-RIGHT: Vehicle Speedometer when driving */}
       {hud.inVehicle && (
         <div
-          className="fixed bottom-5 right-5 px-4 py-3 flex items-baseline gap-3"
+          className="fixed bottom-5 right-5 px-4 py-3 flex items-baseline gap-3 transition-colors duration-300"
           style={{
-            backgroundColor: 'rgba(10, 14, 22, 0.9)',
-            border: '1px solid rgba(255,255,255,0.16)',
+            backgroundColor: weatherTheme.panelBg,
+            border: hud.isDrifting
+              ? '1px solid rgba(251, 191, 36, 0.55)'
+              : `1px solid ${weatherTheme.panelBorder}`,
+            boxShadow: weatherTheme.panelShadow,
           }}
         >
           <div className="flex flex-col items-end">
-            <span className="text-xs text-slate-300">{hud.vehicleName}</span>
-            <span className="text-[11px] text-slate-400">Press F to Exit · Space Brake</span>
+            <div className="flex items-center gap-2">
+              {hud.isDrifting && (
+                <span
+                  data-testid="hud-drift-indicator"
+                  className="text-[10px] font-mono-num font-bold uppercase tracking-widest text-amber-400"
+                >
+                  DRIFT
+                </span>
+              )}
+              <span className="text-xs text-slate-300">{hud.vehicleName}</span>
+            </div>
+            <span className="text-[11px] text-slate-400">Press F to Exit · Space Drift/Brake</span>
           </div>
           <div className="flex items-baseline gap-1">
             <span className="font-display text-4xl font-extrabold text-white font-mono-num leading-none">

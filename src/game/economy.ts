@@ -33,9 +33,9 @@ import {
 export const CAREER_TIERS = [
   { title: 'Junior Software Engineer', payMultiplier: 1.0, xpRequired: 0 },
   { title: 'Senior Systems Engineer', payMultiplier: 1.45, xpRequired: 100 },
-  { title: 'Staff AI Architect', payMultiplier: 2.1, xpRequired: 260 },
-  { title: 'Principal Engineer', payMultiplier: 3.0, xpRequired: 480 },
-  { title: 'VP of Engineering', payMultiplier: 4.5, xpRequired: 800 },
+  { title: 'Staff AI Architect', payMultiplier: 2.15, xpRequired: 230 },
+  { title: 'Principal Engineer', payMultiplier: 3.1, xpRequired: 420 },
+  { title: 'VP of Engineering', payMultiplier: 4.6, xpRequired: 680 },
 ] as const;
 
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
@@ -60,15 +60,15 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     name: 'Arc Stun Taser',
     role: 'Non-lethal shock · Stuns guards',
     keyBind: '2',
-    damage: 34,
-    range: 14,
-    fireRate: 0.65,
-    staminaCost: 4,
+    damage: 36,
+    range: 15,
+    fireRate: 0.58,
+    staminaCost: 3,
     isRanged: true,
-    price: 950,
-    ammoPackPrice: 140,
-    ammoPackAmount: 10,
-    maxAmmo: 40,
+    price: 750,
+    ammoPackPrice: 110,
+    ammoPackAmount: 12,
+    maxAmmo: 48,
     accentColor: '#38bdf8',
   },
   pistol: {
@@ -76,15 +76,15 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     name: '9mm Bayline Compact',
     role: 'Semi-auto sidearm · Balanced',
     keyBind: '3',
-    damage: 38,
-    range: 38,
-    fireRate: 0.34,
+    damage: 40,
+    range: 40,
+    fireRate: 0.30,
     staminaCost: 2,
     isRanged: true,
-    price: 2400,
-    ammoPackPrice: 220,
-    ammoPackAmount: 24,
-    maxAmmo: 120,
+    price: 2100,
+    ammoPackPrice: 180,
+    ammoPackAmount: 30,
+    maxAmmo: 150,
     accentColor: '#f59e0b',
   },
   carbine: {
@@ -92,14 +92,14 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     name: 'SoMa Tactical Carbine',
     role: 'Rapid rifle · High DPS',
     keyBind: '4',
-    damage: 32,
-    range: 52,
-    fireRate: 0.16,
+    damage: 34,
+    range: 54,
+    fireRate: 0.145,
     staminaCost: 2,
     isRanged: true,
-    price: 7800,
-    ammoPackPrice: 450,
-    ammoPackAmount: 45,
+    price: 6400,
+    ammoPackPrice: 360,
+    ammoPackAmount: 60,
     maxAmmo: 240,
     accentColor: '#ef4444',
   },
@@ -108,15 +108,15 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     name: 'EMP Pulse Disruptor',
     role: 'Anti-armor blast · Pierces heavy vests',
     keyBind: '5',
-    damage: 78,
-    range: 32,
-    fireRate: 0.9,
-    staminaCost: 8,
+    damage: 84,
+    range: 34,
+    fireRate: 0.82,
+    staminaCost: 7,
     isRanged: true,
-    price: 16500,
-    ammoPackPrice: 800,
-    ammoPackAmount: 8,
-    maxAmmo: 32,
+    price: 14500,
+    ammoPackPrice: 680,
+    ammoPackAmount: 10,
+    maxAmmo: 40,
     accentColor: '#22d3ee',
   },
 };
@@ -300,7 +300,7 @@ export const INITIAL_PROPERTIES: PropertyDef[] = [
     district: 'Nob Hill Border',
     x: -36,
     z: 28,
-    price: 8500,
+    price: 7200,
     rentPerMinute: 420,
     description: 'Compact starter safe house with fast recovery bed and low-profile garage.',
     owned: false,
@@ -311,8 +311,8 @@ export const INITIAL_PROPERTIES: PropertyDef[] = [
     district: 'Mission District',
     x: -36,
     z: 63,
-    price: 22000,
-    rentPerMinute: 1250,
+    price: 19500,
+    rentPerMinute: 1350,
     description: 'Converted brick warehouse loft popular with founders. Generates strong rental yield.',
     owned: false,
   },
@@ -322,8 +322,8 @@ export const INITIAL_PROPERTIES: PropertyDef[] = [
     district: 'Marina & Waterfront',
     x: 36,
     z: -44,
-    price: 54000,
-    rentPerMinute: 3200,
+    price: 48000,
+    rentPerMinute: 3400,
     description: 'Golden Gate views, private courtyard, and prime Bayfront real estate appreciation.',
     owned: false,
   },
@@ -333,8 +333,8 @@ export const INITIAL_PROPERTIES: PropertyDef[] = [
     district: 'Pacific Heights',
     x: -36,
     z: -44,
-    price: 125000,
-    rentPerMinute: 7800,
+    price: 112000,
+    rentPerMinute: 8200,
     description: 'Billionaire Row mansion overlooking the Bay. Maximum passive income and instant heat clearance.',
     owned: false,
   },
@@ -346,9 +346,9 @@ export const INITIAL_VEHICLES: VehicleDef[] = [
     name: 'Bay Commuter EV',
     category: 'Electric Sedan',
     price: 0,
-    topSpeed: 28,
-    acceleration: 18,
-    handling: 2.5,
+    topSpeed: 30,
+    acceleration: 23,
+    handling: 2.75,
     bodyHex: 0x3b82f6,
     accentHex: 0xe2e8f0,
     owned: true,
@@ -357,10 +357,10 @@ export const INITIAL_VEHICLES: VehicleDef[] = [
     id: 'muscle_gt',
     name: 'Bullitt 390 Fastback',
     category: 'SF Classic Muscle',
-    price: 12500,
-    topSpeed: 37,
-    acceleration: 25,
-    handling: 2.25,
+    price: 11000,
+    topSpeed: 39,
+    acceleration: 29,
+    handling: 2.55,
     bodyHex: 0x166534,
     accentHex: 0xd4d4d8,
     owned: false,
@@ -369,10 +369,10 @@ export const INITIAL_VEHICLES: VehicleDef[] = [
     id: 'exec_suv',
     name: 'Presidio Armored SUV',
     category: 'Heavy Executive',
-    price: 28000,
-    topSpeed: 32,
-    acceleration: 20,
-    handling: 2.0,
+    price: 24500,
+    topSpeed: 34,
+    acceleration: 24,
+    handling: 2.25,
     bodyHex: 0x18181b,
     accentHex: 0x94a3b8,
     owned: false,
@@ -381,10 +381,10 @@ export const INITIAL_VEHICLES: VehicleDef[] = [
     id: 'hyper_ev',
     name: 'Embarcadero Apex GT',
     category: 'Hyper-Electric Coupe',
-    price: 68000,
-    topSpeed: 48,
-    acceleration: 36,
-    handling: 2.85,
+    price: 58000,
+    topSpeed: 50,
+    acceleration: 40,
+    handling: 3.1,
     bodyHex: 0xdc2626,
     accentHex: 0xfacc15,
     owned: false,
@@ -411,7 +411,7 @@ export function createInitialEconomyState(): EconomyState {
       maxHp: 100,
       stamina: 100,
       maxStamina: 100,
-      armor: 25,
+      armor: 35,
       maxArmor: 100,
       regenDelayTimer: 0,
       staminaDelayTimer: 0,
@@ -422,7 +422,7 @@ export function createInitialEconomyState(): EconomyState {
       ammo: {
         fists: 0,
         taser: 0,
-        pistol: 36,
+        pistol: 42,
         carbine: 0,
         emp: 0,
       },
@@ -447,6 +447,9 @@ export function createInitialEconomyState(): EconomyState {
     secretsStolenTotal: 0,
     guardsNeutralized: 0,
     hospitalVisits: 0,
+    tradesExecutedTotal: 0,
+    driftSecondsTotal: 0,
+    unlockedAchievements: [],
     gameTimeMinutes: 990, // 16:30 Golden Hour
     newsFeed: createInitialNewsFeed(1, 990),
     unreadNewsCount: 0,
@@ -691,6 +694,34 @@ export function switchEmployer(state: EconomyState, companyId: CompanyId): Econo
   return pushToast(next, `Joined ${company.name} engineering team`, 'neutral');
 }
 
+export function awardCareerXp(state: EconomyState, xpGain: number): {
+  state: EconomyState;
+  promoted: boolean;
+} {
+  if (xpGain <= 0) return { state, promoted: false };
+  const newXp = state.career.xp + Math.round(xpGain);
+  let nextTierIndex = state.career.tierIndex;
+  while (
+    nextTierIndex + 1 < CAREER_TIERS.length &&
+    newXp >= CAREER_TIERS[nextTierIndex + 1].xpRequired
+  ) {
+    nextTierIndex++;
+  }
+  const promoted = nextTierIndex > state.career.tierIndex;
+  let next: EconomyState = {
+    ...state,
+    career: {
+      ...state.career,
+      tierIndex: nextTierIndex,
+      xp: newXp,
+    },
+  };
+  if (promoted) {
+    next = pushToast(next, `Promoted to ${CAREER_TIERS[nextTierIndex].title}!`, 'cash');
+  }
+  return { state: next, promoted };
+}
+
 export function completeWorkShift(
   state: EconomyState,
   companyId: CompanyId,
@@ -699,7 +730,7 @@ export function completeWorkShift(
   const company = TECH_COMPANIES[companyId];
   const tier = CAREER_TIERS[state.career.tierIndex];
   const payout = Math.round(company.baseSalary * tier.payMultiplier * performanceMultiplier);
-  const newXp = state.career.xp + Math.round(45 * performanceMultiplier);
+  const newXp = state.career.xp + Math.round(50 * performanceMultiplier);
 
   let nextTierIndex = state.career.tierIndex;
   while (
@@ -715,7 +746,7 @@ export function completeWorkShift(
     cash: state.cash + payout,
     vitals: {
       ...state.vitals,
-      stamina: Math.max(15, state.vitals.stamina - 22),
+      stamina: Math.max(15, state.vitals.stamina - 18),
     },
     career: {
       employerId: companyId,
@@ -797,6 +828,7 @@ export function stealCorporateSecret(
     },
   };
 
+  next = awardCareerXp(next, 20 + company.securityLevel * 5).state;
   next = pushToast(
     next,
     `Exfiltrated "${secret.title}" — Wanted ★${wantedRes.wantedLevel} (${wantedRes.tier.label})!`,
@@ -992,6 +1024,7 @@ export function tradeStock(
     const next: EconomyState = {
       ...state,
       cash: Number((state.cash - cost).toFixed(2)),
+      tradesExecutedTotal: state.tradesExecutedTotal + 1,
       newsFeed,
       unreadNewsCount,
       stocks: state.stocks.map((s) =>
@@ -1030,6 +1063,7 @@ export function tradeStock(
   const next: EconomyState = {
     ...state,
     cash: Number((state.cash + proceeds).toFixed(2)),
+    tradesExecutedTotal: state.tradesExecutedTotal + 1,
     newsFeed,
     unreadNewsCount,
     stocks: state.stocks.map((s) =>
