@@ -1,0 +1,290 @@
+export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
+
+export type ActiveOverlay = 'none' | 'inventory' | 'phone' | 'campus';
+
+export type PhoneAppTab = 'missions' | 'news' | 'careers' | 'stocks' | 'realty' | 'motors' | 'armory';
+
+export type WeaponId = 'fists' | 'taser' | 'pistol' | 'carbine' | 'emp';
+
+export type ConsumableId = 'espresso' | 'burrito' | 'medkit' | 'kevlar';
+
+export type VehicleModelId = 'commuter_ev' | 'muscle_gt' | 'hyper_ev' | 'exec_suv';
+
+export type CompanyId = 'aether' | 'quantis' | 'helios' | 'bayline';
+
+export type GuardArchetype = 'enforcer' | 'marksman' | 'juggernaut';
+
+export type WeatherState = 'clear' | 'foggy' | 'rainy';
+
+export type MissionKind =
+  | 'deliver_district'
+  | 'scope_company'
+  | 'work_shift'
+  | 'steal_secret'
+  | 'stock_trade'
+  | 'neutralize_guard';
+
+export type MissionCategory =
+  | 'Courier'
+  | 'Recon'
+  | 'Corporate'
+  | 'Espionage'
+  | 'Market'
+  | 'Security';
+
+export type MissionStatus = 'active' | 'completed' | 'claimed';
+
+export interface DailyMission {
+  id: string;
+  day: number;
+  kind: MissionKind;
+  category: MissionCategory;
+  title: string;
+  description: string;
+  locationLabel: string;
+  targetDistrict?: string;
+  targetCompanyId?: CompanyId;
+  targetX?: number;
+  targetZ?: number;
+  progress: number;
+  goal: number;
+  rewardCash: number;
+  rewardReputation: number;
+  status: MissionStatus;
+}
+
+export interface WeaponDef {
+  id: WeaponId;
+  name: string;
+  role: string;
+  keyBind: string;
+  damage: number;
+  range: number;
+  fireRate: number; // seconds between shots
+  staminaCost: number;
+  isRanged: boolean;
+  price: number;
+  ammoPackPrice: number;
+  ammoPackAmount: number;
+  maxAmmo: number;
+  accentColor: string;
+}
+
+export interface ConsumableDef {
+  id: ConsumableId;
+  name: string;
+  role: string;
+  price: number;
+  hpRestore: number;
+  staminaRestore: number;
+  armorRestore: number;
+  accentColor: string;
+}
+
+export interface StolenSecret {
+  id: string;
+  companyId: CompanyId;
+  companyName: string;
+  ticker: string;
+  title: string;
+  classification: 'Prototype' | 'Algorithm' | 'Zero-Day' | 'Acquisition';
+  fenceValue: number;
+  stockImpactPct: number; // negative % crash on leak
+  stolenAt: number;
+}
+
+export interface TechCompanyDef {
+  id: CompanyId;
+  name: string;
+  ticker: string;
+  district: string;
+  x: number;
+  z: number;
+  color: string;
+  accentHex: number;
+  baseSalary: number;
+  secretTitles: string[];
+  securityLevel: number; // 1-3
+}
+
+export interface CareerState {
+  employerId: CompanyId | null;
+  tierIndex: number; // 0: Junior, 1: Senior, 2: Staff, 3: Principal, 4: VP Eng
+  xp: number;
+  shiftsCompleted: number;
+}
+
+export interface StockQuote {
+  ticker: string;
+  name: string;
+  companyId: CompanyId | null;
+  price: number;
+  prevPrice: number;
+  volatility: number;
+  history: number[];
+  sharesOwned: number;
+  avgCost: number;
+}
+
+export interface PropertyDef {
+  id: string;
+  name: string;
+  district: string;
+  x: number;
+  z: number;
+  price: number;
+  rentPerMinute: number;
+  description: string;
+  owned: boolean;
+}
+
+export interface VehicleDef {
+  id: VehicleModelId;
+  name: string;
+  category: string;
+  price: number;
+  topSpeed: number;
+  acceleration: number;
+  handling: number;
+  bodyHex: number;
+  accentHex: number;
+  owned: boolean;
+}
+
+export interface PlayerVitals {
+  hp: number;
+  maxHp: number;
+  stamina: number;
+  maxStamina: number;
+  armor: number;
+  maxArmor: number;
+  regenDelayTimer: number;
+  staminaDelayTimer: number;
+}
+
+export interface InventoryState {
+  ownedWeapons: WeaponId[];
+  equippedWeapon: WeaponId;
+  ammo: Record<WeaponId, number>;
+  consumables: Record<ConsumableId, number>;
+  secrets: StolenSecret[];
+}
+
+export type NewsCategory = 'espionage' | 'market' | 'city';
+
+export type NpcAttitudeMood = 'calm' | 'uneasy' | 'paranoid' | 'euphoric' | 'bearish';
+
+export interface NewsArticle {
+  id: string;
+  outlet: string;
+  category: NewsCategory;
+  headline: string;
+  summary: string;
+  dayNumber: number;
+  timestampMinutes: number;
+  companyId?: CompanyId;
+  ticker?: string;
+  npcMood: NpcAttitudeMood;
+  priceModifierDelta: number; // e.g. +0.14 = +14% store surge, -0.10 = -10% discount
+  attitudeEffectLabel: string;
+  priceEffectLabel: string;
+}
+
+export interface CityNewsImpact {
+  storePriceMultiplier: number; // clamped 0.80 .. 1.40
+  priceDeltaPct: number; // integer percentage vs 1.00 baseline
+  npcMood: NpcAttitudeMood;
+  moodLabel: string;
+  moodDescription: string;
+  guardSuspicionMultiplier: number; // 0.94 .. 1.24
+  leadHeadline: string | null;
+}
+
+export interface EconomyState {
+  cash: number;
+  reputation: number;
+  dayNumber: number;
+  dailyMissions: DailyMission[];
+  trackedMissionId: string | null;
+  unclaimedRent: number;
+  wantedLevel: number; // 0 to 5
+  wantedHeat: number; // 0 to 100
+  vitals: PlayerVitals;
+  inventory: InventoryState;
+  career: CareerState;
+  stocks: StockQuote[];
+  properties: PropertyDef[];
+  vehicles: VehicleDef[];
+  activeVehicleModel: VehicleModelId;
+  secretsStolenTotal: number;
+  guardsNeutralized: number;
+  hospitalVisits: number;
+  gameTimeMinutes: number; // 0..1440 (starts at 16:30 golden hour = 990)
+  newsFeed: NewsArticle[];
+  unreadNewsCount: number;
+  notifications: ToastMessage[];
+}
+
+export interface ToastMessage {
+  id: number;
+  text: string;
+  tone: 'neutral' | 'cash' | 'alert' | 'secret';
+  createdAt: number;
+}
+
+export type NpcRole = 'civilian' | 'guard' | 'police';
+
+export type NpcDialogueTone = 'ambient' | 'warning' | 'wanted' | 'police';
+
+export interface NpcDialogueLine {
+  id: string;
+  speaker: string;
+  role: NpcRole;
+  district: string;
+  text: string;
+  tone: NpcDialogueTone;
+}
+
+export interface InteractPrompt {
+  type: 'campus' | 'vehicle' | 'property' | 'npc';
+  id: string;
+  label: string;
+  sublabel: string;
+  key: 'E' | 'F' | 'T';
+}
+
+export interface MinimapActor {
+  x: number;
+  z: number;
+  kind: 'guard' | 'police' | 'car' | 'campus' | 'property' | 'mission';
+  color: string;
+  alerted?: boolean;
+}
+
+export type HitMarkerKind = 'hit' | 'knockdown' | 'kill';
+
+export interface HitMarkerState {
+  id: number;
+  kind: HitMarkerKind;
+  damage: number;
+  weaponId: WeaponId;
+  intensity: number; // 0..1 remaining flash intensity
+}
+
+export interface HudSnapshot {
+  playerX: number;
+  playerZ: number;
+  playerYaw: number;
+  district: string;
+  weather: WeatherState;
+  inVehicle: boolean;
+  vehicleName: string;
+  speedMph: number;
+  isSprinting: boolean;
+  activePoliceCount: number;
+  prompt: InteractPrompt | null;
+  activeDialogue: NpcDialogueLine | null;
+  hitMarker: HitMarkerState | null;
+  minimapActors: MinimapActor[];
+}
+

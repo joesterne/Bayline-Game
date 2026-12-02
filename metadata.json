@@ -1,0 +1,6 @@
+{
+  "name": "Bayline: San Francisco",
+  "description": "An open-world third-person San Francisco life simulator featuring tech careers, corporate espionage, live stock trading, real estate, vehicle driving, inventory management, and tactical combat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

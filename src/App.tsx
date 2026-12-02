@@ -1,0 +1,490 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { BayPhoneModal } from './components/BayPhoneModal';
+import { CampusModal } from './components/CampusModal';
+import { GameHud } from './components/GameHud';
+import { InventoryModal } from './components/InventoryModal';
+import { GameOverModal, PauseModal } from './components/StatusModals';
+import { TitleScreen } from './components/TitleScreen';
+import { gameAudio } from './game/audio';
+import {
+  advanceToNextDayMissions,
+  buyConsumable,
+  buyOrSelectVehicle,
+  buyProperty,
+  buyWeaponOrAmmo,
+  calculateNetWorth,
+  claimDailyMissionReward,
+  collectRent,
+  completeWorkShift,
+  createInitialEconomyState,
+  equipWeapon,
+  fenceStolenSecret,
+  leakStolenSecret,
+  markNewsRead,
+  restAtSafeHouse,
+  stealCorporateSecret,
+  switchEmployer,
+  trackDailyMission,
+  tradeStock,
+  useConsumable,
+} from './game/economy';
+import { SanFranciscoEngine } from './game/SanFranciscoEngine';
+import { getDistrictName, PLAYER_SPAWN } from './game/sfMap';
+import {
+  ActiveOverlay,
+  CompanyId,
+  ConsumableId,
+  EconomyState,
+  GamePhase,
+  HudSnapshot,
+  PhoneAppTab,
+  VehicleModelId,
+  WeaponId,
+} from './game/types';
+
+function shouldAutostart(): boolean {
+  if (typeof window === 'undefined') return false;
+  return new URLSearchParams(window.location.search).get('autostart') === '1';
+}
+
+export default function App() {
+  const canvasMountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<SanFranciscoEngine | null>(null);
+
+  const [phase, setPhase] = useState<GamePhase>(() => (shouldAutostart() ? 'playing' : 'title'));
+  const [overlay, setOverlay] = useState<ActiveOverlay>('none');
+  const [phoneTab, setPhoneTab] = useState<PhoneAppTab>('missions');
+  const [activeCampus, setActiveCampus] = useState<CompanyId>('aether');
+  const [muted, setMuted] = useState(false);
+
+  const [economy, setEconomy] = useState<EconomyState>(() => createInitialEconomyState());
+  const economyRef = useRef<EconomyState>(economy);
+  economyRef.current = economy;
+
+  const [gameOverSnapshot, setGameOverSnapshot] = useState({
+    netWorth: 0,
+    secretsStolen: 0,
+    shiftsCompleted: 0,
+    guardsNeutralized: 0,
+  });
+
+  const [hud, setHud] = useState<HudSnapshot>({
+    playerX: PLAYER_SPAWN.x,
+    playerZ: PLAYER_SPAWN.z,
+    playerYaw: PLAYER_SPAWN.yaw,
+    district: getDistrictName(PLAYER_SPAWN.x, PLAYER_SPAWN.z),
+    weather: 'clear',
+    inVehicle: false,
+    vehicleName: '',
+    speedMph: 0,
+    isSprinting: false,
+    activePoliceCount: 0,
+    prompt: null,
+    activeDialogue: null,
+    hitMarker: null,
+    minimapActors: [],
+  });
+
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  const overlayRef = useRef(overlay);
+  overlayRef.current = overlay;
+
+  // Mirror state machine to document.body.dataset.state
+  useEffect(() => {
+    document.body.dataset.state = phase;
+    engineRef.current?.setPhase(phase);
+  }, [phase]);
+
+  useEffect(() => {
+    engineRef.current?.setOverlayOpen(overlay !== 'none');
+  }, [overlay]);
+
+  const updateEconomy = useCallback((updater: (prev: EconomyState) => EconomyState) => {
+    setEconomy((prev) => {
+      const next = updater(prev);
+      economyRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      gameAudio.setMuted(next);
+      return next;
+    });
+  }, []);
+
+  // Keyboard shortcut [M] for mute
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'KeyM' && phaseRef.current === 'playing' && overlayRef.current === 'none') {
+        handleToggleMute();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [handleToggleMute]);
+
+  // Mount isolated Three.js engine once
+  useEffect(() => {
+    const container = canvasMountRef.current;
+    if (!container) return;
+
+    const engine = new SanFranciscoEngine(container, {
+      getEconomy: () => economyRef.current,
+      updateEconomy,
+      onHudUpdate: (snap) => setHud(snap),
+      onOpenCampus: (companyId) => {
+        setActiveCampus(companyId);
+        setOverlay('campus');
+      },
+      onRestAtProperty: () => {
+        updateEconomy((prev) => restAtSafeHouse(prev).state);
+      },
+      onToggleInventory: () => {
+        setOverlay((curr) => (curr === 'inventory' ? 'none' : 'inventory'));
+        gameAudio.playUiClick();
+      },
+      onTogglePhone: () => {
+        setOverlay((curr) => (curr === 'phone' ? 'none' : 'phone'));
+        gameAudio.playUiClick();
+      },
+      onTogglePause: () => {
+        if (overlayRef.current !== 'none') {
+          setOverlay('none');
+          return;
+        }
+        setPhase((curr) => (curr === 'playing' ? 'paused' : curr === 'paused' ? 'playing' : curr));
+      },
+      onPlayerDefeated: () => {
+        const snap = economyRef.current;
+        setGameOverSnapshot({
+          netWorth: calculateNetWorth(snap),
+          secretsStolen: snap.secretsStolenTotal,
+          shiftsCompleted: snap.career.shiftsCompleted,
+          guardsNeutralized: snap.guardsNeutralized,
+        });
+        setOverlay('none');
+        setPhase('gameover');
+      },
+    });
+
+    engineRef.current = engine;
+    engine.setPhase(phaseRef.current);
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, [updateEconomy]);
+
+  // ---- Action Handlers ----
+
+  const handleStartPlay = useCallback(() => {
+    document.body.dataset.state = 'playing';
+    setOverlay('none');
+    setPhase('playing');
+    engineRef.current?.setPhase('playing');
+    gameAudio.playUiClick();
+  }, []);
+
+  const handleRestart = useCallback(() => {
+    const fresh = createInitialEconomyState();
+    economyRef.current = fresh;
+    setEconomy(fresh);
+    setOverlay('none');
+    engineRef.current?.resetRun();
+    engineRef.current?.syncEquippedWeaponMesh(fresh.inventory.equippedWeapon);
+    document.body.dataset.state = 'playing';
+    setPhase('playing');
+    engineRef.current?.setPhase('playing');
+    gameAudio.playUiClick();
+  }, []);
+
+  const handleEquipWeapon = useCallback(
+    (weaponId: WeaponId) => {
+      updateEconomy((prev) => equipWeapon(prev, weaponId));
+      engineRef.current?.syncEquippedWeaponMesh(weaponId);
+      gameAudio.playUiClick();
+    },
+    [updateEconomy],
+  );
+
+  const handleUseConsumable = useCallback(
+    (id: ConsumableId) => {
+      updateEconomy((prev) => {
+        const res = useConsumable(prev, id);
+        if (res.used) gameAudio.playCash();
+        return res.state;
+      });
+    },
+    [updateEconomy],
+  );
+
+  const handleFenceSecret = useCallback(
+    (secretId: string) => {
+      updateEconomy((prev) => {
+        const res = fenceStolenSecret(prev, secretId);
+        if (res.ok) gameAudio.playCash();
+        return res.state;
+      });
+    },
+    [updateEconomy],
+  );
+
+  const handleLeakSecret = useCallback(
+    (secretId: string) => {
+      updateEconomy((prev) => {
+        const res = leakStolenSecret(prev, secretId);
+        if (res.ok) gameAudio.playCash();
+        return res.state;
+      });
+    },
+    [updateEconomy],
+  );
+
+  const handleTrackMission = useCallback(
+    (missionId: string) => {
+      updateEconomy((prev) => trackDailyMission(prev, missionId));
+      gameAudio.playUiClick();
+    },
+    [updateEconomy],
+  );
+
+  const handleClaimMission = useCallback(
+    (missionId: string) => {
+      updateEconomy((prev) => {
+        const res = claimDailyMissionReward(prev, missionId);
+        if (res.ok) gameAudio.playCash();
+        return res.state;
+      });
+    },
+    [updateEconomy],
+  );
+
+  const handleAdvanceDayMissions = useCallback(() => {
+    updateEconomy((prev) => advanceToNextDayMissions(prev));
+    gameAudio.playUiClick();
+  }, [updateEconomy]);
+
+  const handleMarkNewsRead = useCallback(() => {
+    updateEconomy((prev) => markNewsRead(prev));
+  }, [updateEconomy]);
+
+  const handleSwitchEmployer = useCallback(
+    (companyId: CompanyId) => {
+      updateEconomy((prev) => switchEmployer(prev, companyId));
+      gameAudio.playUiClick();
+    },
+    [updateEconomy],
+  );
+
+  const handleCompleteShift = useCallback(
+    (companyId: CompanyId, perfMult: number) => {
+      updateEconomy((prev) => completeWorkShift(prev, companyId, perfMult).state);
+      gameAudio.playCash();
+    },
+    [updateEconomy],
+  );
+
+  const handleStealSecret = useCallback(
+    (companyId: CompanyId) => {
+      updateEconomy((prev) => stealCorporateSecret(prev, companyId).state);
+      engineRef.current?.triggerCampusAlert(companyId);
+    },
+    [updateEconomy],
+  );
+
+  const handleTradeStock = useCallback(
+    (ticker: string, action: 'buy' | 'sell', qty: number) => {
+      updateEconomy((prev) => {
+        const res = tradeStock(prev, ticker, action, qty);
+        if (res.ok) gameAudio.playCash();
+        return res.state;
+      });
+    },
+    [updateEconomy],
+  );
+
+  const handleBuyProperty = useCallback(
+    (propertyId: string) => {
+      updateEconomy((prev) => {
+        const res = buyProperty(prev, propertyId);
+        if (res.ok) gameAudio.playCash();
+        return res.state;
+      });
+    },
+    [updateEconomy],
+  );
+
+  const handleCollectRent = useCallback(() => {
+    updateEconomy((prev) => {
+      const res = collectRent(prev);
+      if (res.collected > 0) gameAudio.playCash();
+      return res.state;
+    });
+  }, [updateEconomy]);
+
+  const handleRestSafeHouse = useCallback(() => {
+    updateEconomy((prev) => {
+      const res = restAtSafeHouse(prev);
+      if (res.ok) gameAudio.playCash();
+      return res.state;
+    });
+  }, [updateEconomy]);
+
+  const handleBuyOrSummonVehicle = useCallback(
+    (vehicleId: VehicleModelId) => {
+      let ok = false;
+      updateEconomy((prev) => {
+        const res = buyOrSelectVehicle(prev, vehicleId);
+        ok = res.ok;
+        return res.state;
+      });
+      if (ok) {
+        gameAudio.playCash();
+        engineRef.current?.summonOwnedVehicle(vehicleId);
+      }
+    },
+    [updateEconomy],
+  );
+
+  const handleBuyWeaponOrAmmo = useCallback(
+    (weaponId: WeaponId) => {
+      updateEconomy((prev) => {
+        const res = buyWeaponOrAmmo(prev, weaponId);
+        if (res.ok) {
+          gameAudio.playCash();
+          engineRef.current?.syncEquippedWeaponMesh(res.state.inventory.equippedWeapon);
+        }
+        return res.state;
+      });
+    },
+    [updateEconomy],
+  );
+
+  const handleBuyConsumable = useCallback(
+    (consumableId: ConsumableId) => {
+      updateEconomy((prev) => {
+        const res = buyConsumable(prev, consumableId);
+        if (res.ok) gameAudio.playCash();
+        return res.state;
+      });
+    },
+    [updateEconomy],
+  );
+
+  return (
+    <main className="relative w-screen h-screen overflow-hidden bg-[#0b0f17]">
+      {/* Isolated WebGL Canvas Container — React HUD updates never unmount this */}
+      <div
+        ref={canvasMountRef}
+        data-testid="sf-webgl-viewport"
+        className="fixed inset-0 w-full h-full"
+      />
+
+      {phase === 'title' && <TitleScreen onStart={handleStartPlay} />}
+
+      {phase === 'playing' && (
+        <GameHud
+          economy={economy}
+          hud={hud}
+          muted={muted}
+          onEquipWeapon={handleEquipWeapon}
+          onOpenInventory={() => {
+            gameAudio.playUiClick();
+            setOverlay('inventory');
+          }}
+          onOpenPhone={() => {
+            gameAudio.playUiClick();
+            setOverlay('phone');
+          }}
+          onCycleWeather={() => {
+            const next = engineRef.current?.cycleWeather();
+            if (next) {
+              setHud((prev) => ({ ...prev, weather: next }));
+            }
+          }}
+          onToggleMute={handleToggleMute}
+          onPause={() => setPhase('paused')}
+        />
+      )}
+
+      {phase === 'playing' && overlay === 'inventory' && (
+        <InventoryModal
+          economy={economy}
+          onEquipWeapon={handleEquipWeapon}
+          onUseConsumable={handleUseConsumable}
+          onFenceSecret={handleFenceSecret}
+          onLeakSecret={handleLeakSecret}
+          onOpenArmory={() => {
+            setPhoneTab('armory');
+            setOverlay('phone');
+          }}
+          onClose={() => setOverlay('none')}
+        />
+      )}
+
+      {phase === 'playing' && overlay === 'phone' && (
+        <BayPhoneModal
+          economy={economy}
+          activeTab={phoneTab}
+          onSelectTab={setPhoneTab}
+          onMarkNewsRead={handleMarkNewsRead}
+          onTrackMission={handleTrackMission}
+          onClaimMission={handleClaimMission}
+          onAdvanceDayMissions={handleAdvanceDayMissions}
+          onSwitchEmployer={handleSwitchEmployer}
+          onRemoteWork={(cId) => handleCompleteShift(cId, 0.7)}
+          onTradeStock={handleTradeStock}
+          onBuyProperty={handleBuyProperty}
+          onCollectRent={handleCollectRent}
+          onRestSafeHouse={handleRestSafeHouse}
+          onBuyOrSummonVehicle={handleBuyOrSummonVehicle}
+          onBuyWeaponOrAmmo={handleBuyWeaponOrAmmo}
+          onBuyConsumable={handleBuyConsumable}
+          onClose={() => setOverlay('none')}
+        />
+      )}
+
+      {phase === 'playing' && overlay === 'campus' && (
+        <CampusModal
+          companyId={activeCampus}
+          economy={economy}
+          onCompleteShift={handleCompleteShift}
+          onStealSecret={handleStealSecret}
+          onClose={() => setOverlay('none')}
+        />
+      )}
+
+      {phase === 'paused' && (
+        <PauseModal
+          economy={economy}
+          onResume={() => setPhase('playing')}
+          onRestart={handleRestart}
+          onTitle={() => {
+            setOverlay('none');
+            setPhase('title');
+          }}
+        />
+      )}
+
+      {phase === 'gameover' && (
+        <GameOverModal
+          snapshot={gameOverSnapshot}
+          onRetry={handleRestart}
+          onTitle={() => {
+            handleRestart();
+            setPhase('title');
+          }}
+        />
+      )}
+    </main>
+  );
+}

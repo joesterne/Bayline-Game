@@ -1,0 +1,3752 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { gameAudio } from './audio';
+import {
+  accrueRentalIncome,
+  advanceToNextDayMissions,
+  applyCrimeHeat,
+  applyDamage,
+  checkSpatialMissionProgress,
+  recordMissionAction,
+  TECH_COMPANIES,
+  tickStockMarket,
+  tickVitals,
+  WEAPONS,
+} from './economy';
+import {
+  ArticulatedHumanRig,
+  createGoldenGateBridge,
+  createHumanRig,
+  createPoliceCruiserRig,
+  createPoliceOfficerRig,
+  createSanFranciscoBuilding,
+  createTrafficVehicleRig,
+  createVehicleRig,
+  VehicleRig,
+} from './models';
+import {
+  BAY_WATERLINE_X,
+  getDistrictName,
+  groundHeightAt,
+  NORTH_BAY_WATERLINE_Z,
+  PLAYER_SPAWN,
+  resolveWorldCollisions,
+  SF_BUILDINGS,
+  SF_ROADS,
+} from './sfMap';
+import { createProceduralTextures, ProceduralTexturePack } from './textures';
+import {
+  CompanyId,
+  EconomyState,
+  GamePhase,
+  GuardArchetype,
+  HitMarkerKind,
+  HitMarkerState,
+  HudSnapshot,
+  InteractPrompt,
+  MinimapActor,
+  NpcDialogueLine,
+  VehicleModelId,
+  WeaponId,
+  WeatherState,
+} from './types';
+import {
+  applyCombatImpact,
+  CombatPhysicsState,
+  createCombatPhysicsState,
+  resetCombatPhysicsState,
+  stepCombatPhysics,
+} from './combatPhysics';
+import {
+  DialogueCandidate,
+  findNearestDialogueNpc,
+  selectContextualNpcDialogue,
+} from './dialogue';
+import { computeCityNewsImpact } from './news';
+import {
+  BlendedWeatherValues,
+  blendWeatherInPlace,
+  computeWeatherAmbientAudioProfile,
+  createBlendedWeather,
+  nextWeatherState,
+  WEATHER_PROFILES,
+} from './weather';
+import {
+  computePoliceSirenProfile,
+  computeWantedPostFxState,
+  getWantedTier,
+  INACTIVE_WANTED_POST_FX,
+  tickWantedDecay,
+} from './wanted';
+import { WantedPostFxController } from './postProcessing';
+import {
+  computeTrafficTargetSpeed,
+  createInitialTrafficFleet,
+  pickProceduralTrafficSpawn,
+  stepTrafficVehicle,
+  TRAFFIC_CONFIG,
+  TrafficArchetype,
+  TrafficObstacle,
+  TrafficSpawnPlacement,
+} from './traffic';
+
+// Pre-allocated scratch math objects (Zero GC inside render loop)
+const _v1 = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _v3 = new THREE.Vector3();
+const _mat4 = new THREE.Matrix4();
+const _quat = new THREE.Quaternion();
+const _scale = new THREE.Vector3();
+const _color = new THREE.Color();
+
+interface VehicleEntity {
+  id: string;
+  modelId: VehicleModelId;
+  archetype?: TrafficArchetype;
+  name: string;
+  isPlayerOwned: boolean;
+  isTraffic: boolean;
+  rig: VehicleRig;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  speed: number;
+  cruiseSpeed: number;
+  topSpeed: number;
+  acceleration: number;
+  handling: number;
+  wheelSpin: number;
+  laneIndex: number;
+  laneCoord: number;
+  trafficAxis?: 'x' | 'z';
+  trafficDir?: 1 | -1;
+  isBraking: boolean;
+  lastIntersectionKey: string;
+  turnCooldown: number;
+}
+
+interface GuardEntity {
+  id: string;
+  archetype: GuardArchetype;
+  companyId: CompanyId;
+  rig: ArticulatedHumanRig;
+  x: number;
+  y: number;
+  z: number;
+  homeX: number;
+  homeZ: number;
+  yaw: number;
+  vx: number;
+  vz: number;
+  hp: number;
+  maxHp: number;
+  speed: number;
+  gaitPhase: number;
+  alerted: boolean;
+  state: 'patrol' | 'chase' | 'windup' | 'attack' | 'recover' | 'ko';
+  stateTimer: number;
+  hitFlashTimer: number;
+  chargeDirX: number;
+  chargeDirZ: number;
+  stunTimer: number;
+  strafeSign: number;
+  physics: CombatPhysicsState;
+}
+
+interface PedestrianEntity {
+  id: string;
+  speaker: string;
+  rig: ArticulatedHumanRig;
+  umbrella: THREE.Group;
+  x: number;
+  z: number;
+  yaw: number;
+  axis: 'x' | 'z';
+  dir: 1 | -1;
+  speed: number;
+  gait: number;
+  hitFlashTimer: number;
+  fleeTimer: number;
+  physics: CombatPhysicsState;
+}
+
+interface PoliceOfficerEntity {
+  id: string;
+  heavySwat: boolean;
+  active: boolean;
+  rig: ArticulatedHumanRig;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  vx: number;
+  vz: number;
+  hp: number;
+  maxHp: number;
+  baseSpeed: number;
+  gaitPhase: number;
+  state: 'chase' | 'windup' | 'attack' | 'recover' | 'ko';
+  stateTimer: number;
+  hitFlashTimer: number;
+  stunTimer: number;
+  strafeSign: number;
+  physics: CombatPhysicsState;
+}
+
+interface PoliceCruiserEntity {
+  id: string;
+  rig: VehicleRig;
+  x: number;
+  y: number;
+  z: number;
+  homeX: number;
+  homeZ: number;
+  yaw: number;
+  speed: number;
+  wheelSpin: number;
+  pursuing: boolean;
+  patrolAxis: 'x' | 'z';
+  patrolDir: 1 | -1;
+}
+
+interface ParticleSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  color: number;
+}
+
+interface TracerBeam {
+  mesh: THREE.Mesh;
+  life: number;
+}
+
+export interface EngineCallbacks {
+  getEconomy: () => EconomyState;
+  updateEconomy: (updater: (prev: EconomyState) => EconomyState) => void;
+  onHudUpdate: (snapshot: HudSnapshot) => void;
+  onOpenCampus: (companyId: CompanyId) => void;
+  onRestAtProperty: () => void;
+  onToggleInventory: () => void;
+  onTogglePhone: () => void;
+  onTogglePause: () => void;
+  onPlayerDefeated: () => void;
+}
+
+const MAX_PARTICLES = 180;
+const RAIN_COUNT = 420;
+
+export class SanFranciscoEngine {
+  private container: HTMLElement;
+  private callbacks: EngineCallbacks;
+  private isSoftwareGl: boolean;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private postFx: WantedPostFxController;
+  private textures: ProceduralTexturePack;
+  private waterMesh!: THREE.Mesh;
+  private beaconMeshes: THREE.Mesh[] = [];
+  private missionBeacon!: THREE.Group;
+  private buildingMeshes: THREE.Object3D[] = [];
+
+  // Procedural Weather System
+  private weatherState: WeatherState = 'clear';
+  private blendedWeather: BlendedWeatherValues = createBlendedWeather('clear');
+  private weatherAutoTimer = 95;
+  private hemiLight!: THREE.HemisphereLight;
+  private sunLight!: THREE.DirectionalLight;
+  private rimLight!: THREE.DirectionalLight;
+  private skyMat!: THREE.ShaderMaterial;
+  private roadMaterials: THREE.MeshStandardMaterial[] = [];
+  private lampBulbMat!: THREE.MeshStandardMaterial;
+  private rainMesh!: THREE.InstancedMesh;
+  private rainMat!: THREE.MeshBasicMaterial;
+  private rainX = new Float32Array(RAIN_COUNT);
+  private rainY = new Float32Array(RAIN_COUNT);
+  private rainZ = new Float32Array(RAIN_COUNT);
+  private rainSpeed = new Float32Array(RAIN_COUNT);
+
+  // Protagonist state
+  private playerRig!: ArticulatedHumanRig;
+  private px = PLAYER_SPAWN.x;
+  private py = 0;
+  private pz = PLAYER_SPAWN.z;
+  private pvx = 0;
+  private pvy = 0;
+  private pvz = 0;
+  private pyaw = PLAYER_SPAWN.yaw;
+  private pgait = 0;
+  private stepDistAccum = 0;
+  private grounded = true;
+  private coyoteTimer = 0;
+  private jumpBufferTimer = 0;
+  private squashX = 1;
+  private squashY = 1;
+  private attackCooldown = 0;
+  private attackSwingTimer = 0;
+  private playerHitFlash = 0;
+
+  // Vehicle driving & procedural traffic state
+  private vehicles: VehicleEntity[] = [];
+  private activeVehicle: VehicleEntity | null = null;
+  private trafficIdSeq = 1;
+  private trafficSpawnCooldown = 0;
+  private trafficObstacles: TrafficObstacle[] = [];
+
+  // NPCs & Enemies
+  private guards: GuardEntity[] = [];
+  private pedestrians: PedestrianEntity[] = [];
+  private policeOfficers: PoliceOfficerEntity[] = [];
+  private policeCruisers: PoliceCruiserEntity[] = [];
+  private policeSirenCooldown = 0;
+  private lastObservedWantedLevel = 0;
+  private attackTokenCount = 0;
+
+  // Context-aware NPC Dialogue state
+  private activeDialogue: NpcDialogueLine | null = null;
+  private activeDialogueTimer = 0;
+  private dialogueCooldown = 0.45;
+  private lastDialogueText = '';
+  private lastDialogueWantedLevel = 0;
+  private dialogueCandidates: DialogueCandidate[] = [];
+
+  // Combat Hit-Marker HUD feedback state
+  private activeHitMarker: HitMarkerState | null = null;
+  private hitMarkerTimer = 0;
+  private hitMarkerDuration = 0.28;
+  private nextHitMarkerId = 1;
+
+  // Pooled particles & tracers
+  private particleMesh!: THREE.InstancedMesh;
+  private particles: ParticleSlot[] = [];
+  private particleCursor = 0;
+  private tracers: TracerBeam[] = [];
+
+  // Camera & Feel (camYaw = 0 means camera sits at +Z behind player looking -Z north)
+  private camYaw = 0;
+  private camPitch = 0.14;
+  private camPos = new THREE.Vector3();
+  private camLook = new THREE.Vector3();
+  private titleAngle = -0.35;
+  private trauma = 0;
+  private hitstopTimer = 0;
+  private raycaster = new THREE.Raycaster();
+
+  // Simulation lifecycle
+  private phase: GamePhase = 'title';
+  private overlayOpen = false;
+  private keysHeld = new Set<string>();
+  private keysJustPressed = new Set<string>();
+  private pointerDragging = false;
+  private mouseFireHeld = false;
+  private lastMouseX = 0;
+  private lastMouseY = 0;
+  private frameId = 0;
+  private lastFrameMs = 0;
+  private elapsed = 0;
+  private hudSyncAccum = 0;
+  private stockTickAccum = 0;
+  private rentTickAccum = 0;
+  private missionCheckAccum = 0;
+  private disposed = false;
+
+  constructor(container: HTMLElement, callbacks: EngineCallbacks) {
+    this.container = container;
+    this.callbacks = callbacks;
+
+    this.isSoftwareGl = (() => {
+      try {
+        const probe = document.createElement('canvas').getContext('webgl2');
+        if (!probe) return true;
+        const ext = probe.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
+        const gpu = String(probe.getParameter(param));
+        probe.getExtension('WEBGL_lose_context')?.loseContext();
+        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      } catch {
+        return true;
+      }
+    })();
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+
+    container.innerHTML = '';
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    // Warm San Francisco Golden Hour sky & matching horizon mist
+    const skyColor = new THREE.Color(0xc9b39c);
+    this.scene.background = skyColor;
+    this.scene.fog = new THREE.FogExp2(0xc9b39c, 0.0044);
+
+    // Mandatory studio PBR environment reflections (works on GPU & software WebGL)
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+
+    const w = container.clientWidth || window.innerWidth;
+    const h = container.clientHeight || window.innerHeight;
+    this.camera = new THREE.PerspectiveCamera(58, w / h, 0.2, 420);
+    this.postFx = new WantedPostFxController(
+      this.renderer,
+      this.scene,
+      this.camera,
+      this.isSoftwareGl,
+      w,
+      h,
+    );
+    this.container.dataset.postfxActive = '0';
+    this.container.dataset.postfxIntensity = '0.000';
+    this.container.dataset.nearbyPolice = '0';
+
+    this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
+
+    this.setupLighting();
+    this.buildSanFranciscoWorld();
+    this.buildProtagonist();
+    this.buildInitialVehicles();
+    this.buildGuardsAndPedestrians();
+    this.buildPolicePatrols();
+    this.buildParticlePool();
+    this.buildRainSystem();
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    this.bindEvents();
+    this.lastFrameMs = performance.now();
+    this.tick();
+  }
+
+  private setupLighting(): void {
+    // Cool Pacific Sky / Warm Bay Asphalt Hemisphere Fill
+    this.hemiLight = new THREE.HemisphereLight(0x9bc5e8, 0x5c4a3e, 0.85);
+    this.hemiLight.position.set(0, 120, 0);
+    this.scene.add(this.hemiLight);
+
+    // Warm Golden-Hour California Sun Key Light (1 shadow caster on GPU)
+    this.sunLight = new THREE.DirectionalLight(0xffdca8, 2.1);
+    this.sunLight.position.set(-95, 115, 70);
+    if (!this.isSoftwareGl) {
+      this.sunLight.castShadow = true;
+      this.sunLight.shadow.mapSize.set(1024, 1024);
+      const d = 105;
+      this.sunLight.shadow.camera.left = -d;
+      this.sunLight.shadow.camera.right = d;
+      this.sunLight.shadow.camera.top = d;
+      this.sunLight.shadow.camera.bottom = -d;
+      this.sunLight.shadow.camera.near = 15;
+      this.sunLight.shadow.camera.far = 290;
+      this.sunLight.shadow.bias = -0.0005;
+      this.sunLight.shadow.normalBias = 0.025;
+    }
+    this.scene.add(this.sunLight);
+
+    // Cool Bay Rim Backlight to separate skyscraper silhouettes
+    this.rimLight = new THREE.DirectionalLight(0x7cc4fa, 0.55);
+    this.rimLight.position.set(110, 45, -100);
+    this.scene.add(this.rimLight);
+  }
+
+  private buildSanFranciscoWorld(): void {
+    // 1. Dynamic Procedural Sky Dome Gradient Shader (smoothly blends across Clear / Fog / Rain)
+    const skyGeo = new THREE.SphereGeometry(360, 24, 14);
+    this.skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      fog: false,
+      depthWrite: false,
+      uniforms: {
+        uTopColor: { value: new THREE.Color(0x2a5687) },
+        uHorizonColor: { value: new THREE.Color(0xe8a87c) },
+        uFogColor: { value: new THREE.Color(0xc9b39c) },
+      },
+      vertexShader: `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uTopColor;
+        uniform vec3 uHorizonColor;
+        uniform vec3 uFogColor;
+        varying vec3 vWorldPos;
+        void main() {
+          float h = normalize(vWorldPos).y;
+          float skyT = smoothstep(0.02, 0.58, max(0.0, h));
+          vec3 col = mix(uHorizonColor, uTopColor, skyT);
+          float mistT = 1.0 - smoothstep(-0.04, 0.16, h);
+          col = mix(col, uFogColor, mistT);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    const skyMesh = new THREE.Mesh(skyGeo, this.skyMat);
+    this.scene.add(skyMesh);
+
+    // 2. Sculpted San Francisco Peninsula Terrain Mesh
+    const terrainGeo = new THREE.PlaneGeometry(240, 240, 48, 48);
+    terrainGeo.rotateX(-Math.PI / 2);
+    const pos = terrainGeo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vz = pos.getZ(i);
+      pos.setY(i, groundHeightAt(vx, vz));
+    }
+    terrainGeo.computeVertexNormals();
+    const terrainMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: this.textures.sidewalkMap,
+      roughness: 0.9,
+      metalness: 0.04,
+    });
+    const terrain = new THREE.Mesh(terrainGeo, terrainMat);
+    terrain.receiveShadow = true;
+    this.scene.add(terrain);
+
+    // 3. San Francisco Bay Water (extending seamlessly toward horizon fog)
+    const waterGeo = new THREE.PlaneGeometry(760, 760, 1, 1);
+    waterGeo.rotateX(-Math.PI / 2);
+    const waterMat = new THREE.MeshPhysicalMaterial({
+      color: 0x1e4d6b,
+      roughness: 0.16,
+      metalness: 0.35,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.15,
+    });
+    this.waterMesh = new THREE.Mesh(waterGeo, waterMat);
+    this.waterMesh.position.set(80, -0.75, -80);
+    this.scene.add(this.waterMesh);
+
+    // 4. Embarcadero Seawall Promenade Guardrail
+    const seawallMat = new THREE.MeshStandardMaterial({ color: 0x737b84, roughness: 0.85 });
+    const eastWall = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.2, 180), seawallMat);
+    eastWall.position.set(BAY_WATERLINE_X - 0.5, 0.0, 5);
+    const northWall = new THREE.Mesh(new THREE.BoxGeometry(160, 2.2, 2.2), seawallMat);
+    northWall.position.set(-10, 0.0, NORTH_BAY_WATERLINE_Z + 1.5);
+    this.scene.add(eastWall, northWall);
+
+    // 5. Distant Marin Headlands Natural Silhouette across the Golden Gate
+    const headlandMat = new THREE.MeshStandardMaterial({
+      color: 0x5c685e,
+      roughness: 0.94,
+      metalness: 0.02,
+    });
+    const ridgeCoords: [number, number, number, number, number][] = [
+      [-115, -210, 130, 38, 65],
+      [15, -225, 160, 48, 70],
+      [145, -215, 140, 32, 65],
+      [-160, -10, 55, 24, 180], // Western Twin Peaks natural hillside boundary
+    ];
+    for (const [rx, rz, rw, rh, rd] of ridgeCoords) {
+      const hill = new THREE.Mesh(new THREE.ConeGeometry(rw * 0.65, rh, 7), headlandMat);
+      hill.position.set(rx, rh * 0.35, rz);
+      hill.scale.set(1.2, 1, rd / rw);
+      this.scene.add(hill);
+    }
+
+    // 6. Iconic Golden Gate Bridge across the Northern Bay
+    const ggBridge = createGoldenGateBridge();
+    ggBridge.position.set(-8, -0.5, -148);
+    ggBridge.rotation.y = 0.08;
+    this.scene.add(ggBridge);
+
+    // 7. San Francisco Street Grid (elevated +0.06 above terrain to prevent Z-fighting)
+    for (const road of SF_ROADS) {
+      const dx = road.x2 - road.x1;
+      const dz = road.z2 - road.z1;
+      const len = Math.hypot(dx, dz);
+      const isNS = Math.abs(dz) > Math.abs(dx);
+      const segments = Math.max(8, Math.round(len / 8));
+      const geo = new THREE.PlaneGeometry(road.width, len, 1, segments);
+      geo.rotateX(-Math.PI / 2);
+
+      const cx = (road.x1 + road.x2) * 0.5;
+      const cz = (road.z1 + road.z2) * 0.5;
+      const angle = isNS ? 0 : Math.PI / 2;
+
+      const rPos = geo.attributes.position;
+      for (let i = 0; i < rPos.count; i++) {
+        const lx = rPos.getX(i);
+        const lz = rPos.getZ(i);
+        const wx = cx + lx * Math.cos(angle) - lz * Math.sin(angle);
+        const wz = cz + lx * Math.sin(angle) + lz * Math.cos(angle);
+        const offset = isNS ? 0.06 : 0.085; // Stagger NS vs EW intersections cleanly
+        rPos.setY(i, groundHeightAt(wx, wz) + offset);
+      }
+      geo.computeVertexNormals();
+
+      const roadMap = this.textures.asphaltMap.clone();
+      roadMap.needsUpdate = true;
+      roadMap.repeat.set(1, Math.max(1, len / 18));
+
+      const roadMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        map: roadMap,
+        bumpMap: this.textures.asphaltBump,
+        bumpScale: 0.04,
+        roughness: 0.84,
+        metalness: 0.06,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+      this.roadMaterials.push(roadMat);
+
+      const roadMesh = new THREE.Mesh(geo, roadMat);
+      roadMesh.position.set(cx, 0, cz);
+      roadMesh.rotation.y = -angle;
+      roadMesh.receiveShadow = true;
+      this.scene.add(roadMesh);
+    }
+
+    // 8. Composite San Francisco Landmarks & Buildings
+    for (const b of SF_BUILDINGS) {
+      const baseY = groundHeightAt(b.x, b.z) - 0.15;
+      const bGroup = createSanFranciscoBuilding(b, this.textures, baseY);
+      this.scene.add(bGroup);
+      this.buildingMeshes.push(bGroup);
+
+      const beacon = bGroup.getObjectByName('interact_beacon') as THREE.Mesh | undefined;
+      if (beacon) {
+        this.beaconMeshes.push(beacon);
+      }
+    }
+
+    // 9. Instanced SF Embarcadero Palm Trees & Street Cypresses (Zero draw call bloat)
+    const treeCoords: [number, number][] = [];
+    for (let z = -68; z <= 76; z += 14) {
+      treeCoords.push([61.5, z]); // Embarcadero iconic palm boulevard
+      treeCoords.push([46.5, z]);
+    }
+    for (let z = -54; z <= 70; z += 18) {
+      treeCoords.push([11, z]);
+      treeCoords.push([25, z]);
+      treeCoords.push([-25, z]);
+    }
+    // Filter out trees that fall inside buildings
+    const validTrees = treeCoords.filter(([tx, tz]) => {
+      const check = resolveWorldCollisions(tx, tz, 1.4);
+      return !check.collided;
+    });
+
+    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.3, 5.2, 7);
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b5344, roughness: 0.92 });
+    const canopyGeo = new THREE.DodecahedronGeometry(1.9, 0);
+    const canopyMat = new THREE.MeshStandardMaterial({ color: 0x3b6e4c, roughness: 0.82 });
+
+    const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, validTrees.length);
+    const canopyInst = new THREE.InstancedMesh(canopyGeo, canopyMat, validTrees.length);
+    trunkInst.castShadow = !this.isSoftwareGl;
+    canopyInst.castShadow = !this.isSoftwareGl;
+
+    validTrees.forEach(([tx, tz], i) => {
+      const ty = groundHeightAt(tx, tz);
+      const s = 0.85 + ((i * 37) % 30) / 100; // ±15% scale variation
+      _scale.set(s, s, s);
+      _quat.setFromAxisAngle(_v1.set(0, 1, 0), i * 1.1);
+      _v2.set(tx, ty + 2.6 * s, tz);
+      _mat4.compose(_v2, _quat, _scale);
+      trunkInst.setMatrixAt(i, _mat4);
+
+      _scale.set(s * 1.15, s * 0.72, s * 1.15);
+      _v2.set(tx, ty + 5.3 * s, tz);
+      _mat4.compose(_v2, _quat, _scale);
+      canopyInst.setMatrixAt(i, _mat4);
+
+      _color.setHSL(0.34 + ((i % 5) - 2) * 0.015, 0.36, 0.3 + (i % 4) * 0.03);
+      canopyInst.setColorAt(i, _color);
+    });
+    trunkInst.computeBoundingSphere();
+    canopyInst.computeBoundingSphere();
+    this.scene.add(trunkInst, canopyInst);
+
+    // 10. Instanced SF Street Lamps along Market & Embarcadero
+    const lampCoords: [number, number][] = [];
+    for (let z = -60; z <= 74; z += 22) {
+      lampCoords.push([12, z], [24, z], [48, z], [-12, z]);
+    }
+    const poleGeo = new THREE.CylinderGeometry(0.08, 0.12, 6.2, 6);
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x262c34, roughness: 0.4, metalness: 0.8 });
+    const bulbGeo = new THREE.SphereGeometry(0.28, 8, 8);
+    this.lampBulbMat = new THREE.MeshStandardMaterial({
+      color: 0xffedd5,
+      emissive: 0xfbbf24,
+      emissiveIntensity: 1.1,
+    });
+    const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, lampCoords.length);
+    const bulbInst = new THREE.InstancedMesh(bulbGeo, this.lampBulbMat, lampCoords.length);
+    lampCoords.forEach(([lx, lz], i) => {
+      const ly = groundHeightAt(lx, lz);
+      _quat.identity();
+      _scale.set(1, 1, 1);
+      _mat4.compose(_v2.set(lx, ly + 3.1, lz), _quat, _scale);
+      poleInst.setMatrixAt(i, _mat4);
+      _mat4.compose(_v2.set(lx, ly + 6.25, lz), _quat, _scale);
+      bulbInst.setMatrixAt(i, _mat4);
+    });
+    poleInst.computeBoundingSphere();
+    bulbInst.computeBoundingSphere();
+    this.scene.add(poleInst, bulbInst);
+
+    // 11. Tracked Daily Mission Waypoint Beacon (subtle gold ground ring + vertical beam)
+    const missionBeacon = new THREE.Group();
+    const ringGeo = new THREE.RingGeometry(1.6, 2.35, 28);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+    ringMesh.position.y = 0.22;
+    const pillarGeo = new THREE.CylinderGeometry(0.18, 0.55, 22, 12, 1, true);
+    const pillarMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const pillarMesh = new THREE.Mesh(pillarGeo, pillarMat);
+    pillarMesh.position.y = 11.2;
+    missionBeacon.add(ringMesh, pillarMesh);
+    missionBeacon.visible = false;
+    this.missionBeacon = missionBeacon;
+    this.scene.add(missionBeacon);
+  }
+
+  private buildProtagonist(): void {
+    this.playerRig = createHumanRig({
+      jacketHex: 0x1e293b,
+      pantsHex: 0x334155,
+      skinHex: 0xdba984,
+      accentHex: 0xf59e0b,
+      contactShadowMap: this.textures.contactShadowMap,
+    });
+    this.py = groundHeightAt(this.px, this.pz);
+    this.playerRig.root.position.set(this.px, this.py, this.pz);
+    this.playerRig.root.rotation.y = this.pyaw;
+    this.syncEquippedWeaponMesh(this.callbacks.getEconomy().inventory.equippedWeapon);
+    this.scene.add(this.playerRig.root);
+
+    // Initialize GTA over-the-shoulder camera behind player looking north (-Z)
+    this.camYaw = 0;
+    this.camPos.set(this.px + 0.75, this.py + 2.6, this.pz + 6.5);
+    this.camLook.set(this.px, this.py + 2.1, this.pz - 12);
+  }
+
+  private buildInitialVehicles(): void {
+    const economy = this.callbacks.getEconomy();
+    const starter = economy.vehicles.find((v) => v.id === economy.activeVehicleModel) ?? economy.vehicles[0];
+
+    // 1. Player's personal car parked in clear view ahead-right along Market Blvd curb
+    this.spawnVehicle({
+      id: 'veh_player_main',
+      modelId: starter.id,
+      name: starter.name,
+      isPlayerOwned: true,
+      isTraffic: false,
+      x: 22.1,
+      z: 14.5,
+      yaw: Math.PI,
+      topSpeed: starter.topSpeed,
+      acceleration: starter.acceleration,
+      handling: starter.handling,
+      bodyHex: starter.bodyHex,
+      accentHex: starter.accentHex,
+    });
+
+    // 2. Procedural San Francisco Main-Road Traffic Fleet (18 varied SF vehicles across all 9 roads)
+    this.seedProceduralTrafficFleet();
+  }
+
+  private seedProceduralTrafficFleet(): void {
+    const occupied: Array<{ x: number; z: number }> = [];
+    for (const v of this.vehicles) {
+      occupied.push({ x: v.x, z: v.z });
+    }
+    const placements = createInitialTrafficFleet(
+      this.px,
+      this.pz,
+      occupied,
+      TRAFFIC_CONFIG.TARGET_TRAFFIC_COUNT,
+    );
+    for (const placement of placements) {
+      this.spawnProceduralTrafficVehicle(placement);
+    }
+  }
+
+  private spawnProceduralTrafficVehicle(placement: TrafficSpawnPlacement): VehicleEntity {
+    const bp = placement.blueprint;
+    return this.spawnVehicle({
+      id: `traffic_${this.trafficIdSeq++}`,
+      modelId: bp.modelId,
+      archetype: bp.archetype,
+      name: bp.name,
+      isPlayerOwned: false,
+      isTraffic: true,
+      x: placement.x,
+      z: placement.z,
+      yaw: placement.yaw,
+      cruiseSpeed: bp.cruiseSpeed,
+      topSpeed: bp.topSpeed,
+      acceleration: bp.acceleration,
+      handling: bp.handling,
+      bodyHex: bp.bodyHex,
+      accentHex: bp.accentHex,
+      laneIndex: placement.laneIndex,
+      laneCoord: placement.laneCoord,
+      trafficAxis: placement.axis,
+      trafficDir: placement.dir,
+    });
+  }
+
+  private disposeVehicleRig(rig: VehicleRig): void {
+    this.scene.remove(rig.root);
+    rig.root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.geometry?.dispose();
+        const mat = mesh.material;
+        if (Array.isArray(mat)) {
+          for (const m of mat) m.dispose();
+        } else if (mat) {
+          mat.dispose();
+        }
+      }
+    });
+  }
+
+  private spawnVehicle(spec: {
+    id: string;
+    modelId: VehicleModelId;
+    archetype?: TrafficArchetype;
+    name: string;
+    isPlayerOwned: boolean;
+    isTraffic: boolean;
+    x: number;
+    z: number;
+    yaw: number;
+    cruiseSpeed?: number;
+    topSpeed: number;
+    acceleration: number;
+    handling: number;
+    bodyHex: number;
+    accentHex: number;
+    laneIndex?: number;
+    laneCoord?: number;
+    trafficAxis?: 'x' | 'z';
+    trafficDir?: 1 | -1;
+  }): VehicleEntity {
+    const rig =
+      spec.isTraffic && spec.archetype
+        ? createTrafficVehicleRig(
+            spec.archetype,
+            spec.modelId,
+            spec.bodyHex,
+            spec.accentHex,
+            this.textures.contactShadowMap,
+          )
+        : createVehicleRig(
+            spec.modelId,
+            spec.bodyHex,
+            spec.accentHex,
+            this.textures.contactShadowMap,
+          );
+    const y = groundHeightAt(spec.x, spec.z) + 0.06;
+    rig.root.position.set(spec.x, y, spec.z);
+    rig.root.rotation.y = spec.yaw;
+    this.scene.add(rig.root);
+
+    const cruiseSpeed = spec.cruiseSpeed ?? 9.5;
+    const entity: VehicleEntity = {
+      id: spec.id,
+      modelId: spec.modelId,
+      archetype: spec.archetype,
+      name: spec.name,
+      isPlayerOwned: spec.isPlayerOwned,
+      isTraffic: spec.isTraffic,
+      rig,
+      x: spec.x,
+      y,
+      z: spec.z,
+      yaw: spec.yaw,
+      speed: spec.isTraffic ? cruiseSpeed : 0,
+      cruiseSpeed,
+      topSpeed: spec.topSpeed,
+      acceleration: spec.acceleration,
+      handling: spec.handling,
+      wheelSpin: 0,
+      laneIndex: spec.laneIndex ?? 0,
+      laneCoord: spec.laneCoord ?? (spec.trafficAxis === 'z' ? spec.x : spec.z),
+      trafficAxis: spec.trafficAxis,
+      trafficDir: spec.trafficDir,
+      isBraking: false,
+      lastIntersectionKey: '',
+      turnCooldown: 0,
+    };
+    this.vehicles.push(entity);
+    return entity;
+  }
+
+  private buildGuardsAndPedestrians(): void {
+    // 3 Distinct Corporate Security Archetypes patrolling SF Tech Campuses
+    const guardSpecs: Array<{
+      id: string;
+      companyId: CompanyId;
+      archetype: GuardArchetype;
+      x: number;
+      z: number;
+    }> = [
+      { id: 'g_aether_1', companyId: 'aether', archetype: 'marksman', x: -10, z: 3 },
+      { id: 'g_aether_2', companyId: 'aether', archetype: 'juggernaut', x: 10, z: 3 },
+      { id: 'g_quantis_1', companyId: 'quantis', archetype: 'enforcer', x: 26, z: 3 },
+      { id: 'g_quantis_2', companyId: 'quantis', archetype: 'marksman', x: 45, z: 3 },
+      { id: 'g_helios_1', companyId: 'helios', archetype: 'enforcer', x: 26, z: 38 },
+      { id: 'g_helios_2', companyId: 'helios', archetype: 'juggernaut', x: 44, z: 38 },
+      { id: 'g_bayline_1', companyId: 'bayline', archetype: 'enforcer', x: -10, z: 39 },
+      { id: 'g_bayline_2', companyId: 'bayline', archetype: 'marksman', x: 10, z: 39 },
+    ];
+
+    for (const gs of guardSpecs) {
+      const palette =
+        gs.archetype === 'juggernaut'
+          ? { jacket: 0x27272a, pants: 0x18181b, accent: 0xef4444, scale: 1.15, hp: 145, speed: 4.5, weapon: 'emp' as WeaponId }
+          : gs.archetype === 'marksman'
+            ? { jacket: 0x1e3a5f, pants: 0x1e293b, accent: 0x38bdf8, scale: 1.0, hp: 85, speed: 5.2, weapon: 'carbine' as WeaponId }
+            : { jacket: 0x1f2937, pants: 0x111827, accent: 0xf59e0b, scale: 1.0, hp: 95, speed: 6.1, weapon: 'taser' as WeaponId };
+
+      const rig = createHumanRig({
+        jacketHex: palette.jacket,
+        pantsHex: palette.pants,
+        skinHex: 0xd4a373,
+        accentHex: palette.accent,
+        scale: palette.scale,
+        archetype: gs.archetype,
+        contactShadowMap: this.textures.contactShadowMap,
+      });
+      rig.weaponMeshes[palette.weapon].visible = true;
+
+      const y = groundHeightAt(gs.x, gs.z);
+      rig.root.position.set(gs.x, y, gs.z);
+      this.scene.add(rig.root);
+
+      this.guards.push({
+        id: gs.id,
+        archetype: gs.archetype,
+        companyId: gs.companyId,
+        rig,
+        x: gs.x,
+        y,
+        z: gs.z,
+        homeX: gs.x,
+        homeZ: gs.z,
+        yaw: 0,
+        vx: 0,
+        vz: 0,
+        hp: palette.hp,
+        maxHp: palette.hp,
+        speed: palette.speed,
+        gaitPhase: Math.random() * Math.PI * 2,
+        alerted: false,
+        state: 'patrol',
+        stateTimer: 1.5,
+        hitFlashTimer: 0,
+        chargeDirX: 0,
+        chargeDirZ: 1,
+        stunTimer: 0,
+        strafeSign: Math.random() < 0.5 ? -1 : 1,
+        physics: createCombatPhysicsState(),
+      });
+    }
+
+    // Ambient San Francisco pedestrians walking sidewalks
+    const pedColors = [0x3b82f6, 0xe11d48, 0x059669, 0xd97706, 0x6366f1, 0x475569];
+    const pedSpawns: [number, number, 'x' | 'z', 1 | -1][] = [
+      [11.5, -18, 'z', 1],
+      [24.5, 30, 'z', -1],
+      [47.5, -24, 'z', 1],
+      [47.5, 36, 'z', -1],
+      [-11.5, 4, 'z', 1],
+      [-24.5, -35, 'z', 1],
+      [6, 16.5, 'x', 1],
+      [-20, 4.2, 'x', -1],
+      [23.5, 19.5, 'z', -1],
+      [-11.5, 22, 'z', -1],
+    ];
+    const umbrellaColors = [0xdc2626, 0x0284c7, 0xd97706, 0x1e293b, 0x059669, 0x7c3aed];
+    const shaftGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.92, 6);
+    const canopyGeo = new THREE.ConeGeometry(0.62, 0.28, 8);
+    const handleMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.5, metalness: 0.6 });
+
+    const pedNames = [
+      'FiDi Analyst',
+      'Market St Commuter',
+      'Embarcadero Jogger',
+      'Waterfront Local',
+      'SoMa Engineer',
+      'Nob Hill Resident',
+      'Mission Local',
+      'Bay Area Founder',
+      'Market St Barista',
+      'SoMa Designer',
+    ];
+
+    pedSpawns.forEach(([px, pz, axis, dir], idx) => {
+      const rig = createHumanRig({
+        jacketHex: pedColors[idx % pedColors.length],
+        pantsHex: 0x334155,
+        skinHex: idx % 2 === 0 ? 0xe0b592 : 0x9c6b4e,
+        accentHex: 0xe2e8f0,
+        contactShadowMap: this.textures.contactShadowMap,
+      });
+
+      // Composite procedural commuter umbrella deployed during rainy SF storms
+      const umbrella = new THREE.Group();
+      const shaft = new THREE.Mesh(shaftGeo, handleMat);
+      shaft.position.y = 0.44;
+      const canopyMat = new THREE.MeshStandardMaterial({
+        color: umbrellaColors[idx % umbrellaColors.length],
+        roughness: 0.35,
+        metalness: 0.08,
+        side: THREE.DoubleSide,
+      });
+      const canopy = new THREE.Mesh(canopyGeo, canopyMat);
+      canopy.position.y = 0.88;
+      const finial = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.02, 0.1, 6), handleMat);
+      finial.position.y = 1.05;
+      umbrella.add(shaft, canopy, finial);
+      umbrella.position.set(0, -0.56, 0.14);
+      umbrella.rotation.x = 1.2;
+      umbrella.visible = false;
+      rig.leftArm.add(umbrella);
+
+      rig.root.position.set(px, groundHeightAt(px, pz), pz);
+      this.scene.add(rig.root);
+      this.pedestrians.push({
+        id: `ped_${idx}`,
+        speaker: pedNames[idx % pedNames.length],
+        rig,
+        umbrella,
+        x: px,
+        z: pz,
+        yaw: axis === 'z' ? (dir > 0 ? 0 : Math.PI) : dir > 0 ? Math.PI / 2 : -Math.PI / 2,
+        axis,
+        dir,
+        speed: 2.3 + (idx % 3) * 0.45,
+        gait: idx * 1.3,
+        hitFlashTimer: 0,
+        fleeTimer: 0,
+        physics: createCombatPhysicsState(),
+      });
+    });
+  }
+
+  private buildPolicePatrols(): void {
+    // 2 SFPD Interceptor Cruisers patrolling SF corridors (switch to active pursuit at Wanted 1+)
+    const cruiserSpecs: Array<{ id: string; x: number; z: number; axis: 'x' | 'z'; dir: 1 | -1 }> = [
+      { id: 'sfpd_cruiser_1', x: 18, z: -38, axis: 'z', dir: 1 },
+      { id: 'sfpd_cruiser_2', x: -18, z: 42, axis: 'z', dir: -1 },
+    ];
+    for (const cs of cruiserSpecs) {
+      const rig = createPoliceCruiserRig(this.textures.contactShadowMap);
+      const y = groundHeightAt(cs.x, cs.z);
+      const yaw = cs.axis === 'z' ? (cs.dir > 0 ? 0 : Math.PI) : cs.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+      rig.root.position.set(cs.x, y, cs.z);
+      rig.root.rotation.y = yaw;
+      this.scene.add(rig.root);
+      this.policeCruisers.push({
+        id: cs.id,
+        rig,
+        x: cs.x,
+        y,
+        z: cs.z,
+        homeX: cs.x,
+        homeZ: cs.z,
+        yaw,
+        speed: 9.5,
+        wheelSpin: 0,
+        pursuing: false,
+        patrolAxis: cs.axis,
+        patrolDir: cs.dir,
+      });
+    }
+
+    // 6 Pooled SFPD Patrol & Tactical Officers dispatched dynamically based on Wanted Level (1..5)
+    for (let i = 0; i < 6; i++) {
+      const heavySwat = i >= 3;
+      const rig = createPoliceOfficerRig(heavySwat, this.textures.contactShadowMap);
+      rig.weaponMeshes[heavySwat ? 'carbine' : 'pistol'].visible = true;
+      rig.root.visible = false;
+      this.scene.add(rig.root);
+      this.policeOfficers.push({
+        id: `sfpd_officer_${i + 1}`,
+        heavySwat,
+        active: false,
+        rig,
+        x: 18,
+        y: 0,
+        z: -60,
+        yaw: 0,
+        vx: 0,
+        vz: 0,
+        hp: heavySwat ? 120 : 88,
+        maxHp: heavySwat ? 120 : 88,
+        baseSpeed: heavySwat ? 5.6 : 6.2,
+        gaitPhase: Math.random() * Math.PI * 2,
+        state: 'chase',
+        stateTimer: 1.0,
+        hitFlashTimer: 0,
+        stunTimer: 0,
+        strafeSign: i % 2 === 0 ? 1 : -1,
+        physics: createCombatPhysicsState(),
+      });
+    }
+  }
+
+  private buildParticlePool(): void {
+    const geo = new THREE.BoxGeometry(0.18, 0.18, 0.18);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.particleMesh = new THREE.InstancedMesh(geo, mat, MAX_PARTICLES);
+    this.particleMesh.frustumCulled = false;
+
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      this.particles.push({
+        active: false,
+        x: 0,
+        y: -100,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        life: 0,
+        maxLife: 1,
+        size: 1,
+        color: 0xffffff,
+      });
+      _mat4.makeScale(0, 0, 0);
+      this.particleMesh.setMatrixAt(i, _mat4);
+      this.particleMesh.setColorAt(i, _color.setHex(0xffffff));
+    }
+    this.particleMesh.instanceMatrix.needsUpdate = true;
+    this.scene.add(this.particleMesh);
+  }
+
+  private buildRainSystem(): void {
+    const streakGeo = new THREE.BoxGeometry(0.025, 0.85, 0.025);
+    this.rainMat = new THREE.MeshBasicMaterial({
+      color: 0xcbe3ff,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+    });
+    this.rainMesh = new THREE.InstancedMesh(streakGeo, this.rainMat, RAIN_COUNT);
+    this.rainMesh.frustumCulled = false;
+    this.rainMesh.visible = false;
+
+    for (let i = 0; i < RAIN_COUNT; i++) {
+      this.rainX[i] = (Math.random() - 0.5) * 56;
+      this.rainY[i] = Math.random() * 28;
+      this.rainZ[i] = (Math.random() - 0.5) * 56;
+      this.rainSpeed[i] = 22 + Math.random() * 10;
+    }
+    this.scene.add(this.rainMesh);
+  }
+
+  private emitParticles(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    colorHex: number,
+    speed: number,
+    size = 1.0,
+  ): void {
+    for (let i = 0; i < count; i++) {
+      const slot = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
+      slot.active = true;
+      slot.x = x;
+      slot.y = y;
+      slot.z = z;
+      const theta = Math.random() * Math.PI * 2;
+      const up = 0.3 + Math.random() * 0.9;
+      slot.vx = Math.cos(theta) * speed * (0.4 + Math.random() * 0.8);
+      slot.vy = up * speed;
+      slot.vz = Math.sin(theta) * speed * (0.4 + Math.random() * 0.8);
+      slot.maxLife = 0.28 + Math.random() * 0.28;
+      slot.life = slot.maxLife;
+      slot.size = size * (0.7 + Math.random() * 0.6);
+      slot.color = colorHex;
+    }
+  }
+
+  private spawnTracer(start: THREE.Vector3, end: THREE.Vector3, colorHex: number): void {
+    const dist = start.distanceTo(end);
+    const geo = new THREE.CylinderGeometry(0.032, 0.032, dist, 5);
+    geo.rotateX(Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(start).lerp(end, 0.5);
+    mesh.lookAt(end);
+    this.scene.add(mesh);
+    this.tracers.push({ mesh, life: 0.09 });
+  }
+
+  // ---- Public Control API ----
+
+  public setPhase(phase: GamePhase): void {
+    this.phase = phase;
+    if (phase === 'playing') {
+      this.keysHeld.clear();
+      this.keysJustPressed.clear();
+      this.mouseFireHeld = false;
+    }
+    if (phase !== 'playing' && document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+  }
+
+  public setOverlayOpen(open: boolean): void {
+    this.overlayOpen = open;
+    if (open) {
+      this.keysHeld.clear();
+      this.keysJustPressed.clear();
+      this.mouseFireHeld = false;
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+    }
+  }
+
+  public syncEquippedWeaponMesh(weaponId: WeaponId): void {
+    if (!this.playerRig) return;
+    (Object.keys(this.playerRig.weaponMeshes) as WeaponId[]).forEach((id) => {
+      this.playerRig.weaponMeshes[id].visible = id === weaponId;
+    });
+  }
+
+  public summonOwnedVehicle(modelId: VehicleModelId): void {
+    const eco = this.callbacks.getEconomy();
+    const def = eco.vehicles.find((v) => v.id === modelId);
+    if (!def) return;
+
+    // Remove previous owned vehicle (if not currently driving it)
+    const oldIdx = this.vehicles.findIndex((v) => v.isPlayerOwned && v !== this.activeVehicle);
+    if (oldIdx !== -1) {
+      this.scene.remove(this.vehicles[oldIdx].rig.root);
+      this.vehicles.splice(oldIdx, 1);
+    }
+
+    // Place safely nearby ahead-right of player
+    const spawnX = this.px + Math.sin(this.pyaw + 0.5) * 5.2;
+    const spawnZ = this.pz + Math.cos(this.pyaw + 0.5) * 5.2;
+    const safe = resolveWorldCollisions(spawnX, spawnZ, 2.5);
+
+    this.spawnVehicle({
+      id: `veh_owned_${Date.now()}`,
+      modelId: def.id,
+      name: def.name,
+      isPlayerOwned: true,
+      isTraffic: false,
+      x: safe.x,
+      z: safe.z,
+      yaw: this.pyaw,
+      topSpeed: def.topSpeed,
+      acceleration: def.acceleration,
+      handling: def.handling,
+      bodyHex: def.bodyHex,
+      accentHex: def.accentHex,
+    });
+    this.emitParticles(safe.x, groundHeightAt(safe.x, safe.z) + 0.8, safe.z, 18, 0x38bdf8, 5, 1.3);
+  }
+
+  public triggerCampusAlert(companyId: CompanyId): void {
+    gameAudio.playAlarm();
+    const wantedLevel = Math.max(1, this.callbacks.getEconomy().wantedLevel);
+    gameAudio.playWantedEscalationSiren(wantedLevel);
+    this.lastObservedWantedLevel = wantedLevel;
+    this.trauma = Math.min(1, this.trauma + 0.45);
+    for (const g of this.guards) {
+      if (g.state === 'ko') continue;
+      const dist = Math.hypot(g.x - this.px, g.z - this.pz);
+      if (g.companyId === companyId || dist < 48) {
+        g.alerted = true;
+        g.state = 'chase';
+      }
+    }
+  }
+
+  public setWeather(state: WeatherState, silent = false): void {
+    this.weatherState = state;
+    this.weatherAutoTimer = 95;
+    if (!silent) {
+      const profile = WEATHER_PROFILES[state];
+      const note =
+        state === 'foggy'
+          ? 'Weather: Coastal Fog rolling in — low guard visibility'
+          : state === 'rainy'
+            ? 'Weather: Pacific Rain — slick roads & hurried crowds'
+            : 'Weather: Clear San Francisco Golden Hour';
+      this.callbacks.updateEconomy((prev) => ({
+        ...prev,
+        notifications: [
+          ...prev.notifications.slice(-3),
+          { id: Date.now(), text: `${note} (${profile.label})`, tone: 'neutral', createdAt: Date.now() },
+        ],
+      }));
+      gameAudio.playUiClick();
+    }
+    // Emit immediate HUD snapshot so weather button updates without delay
+    this.hudSyncAccum = 0.2;
+  }
+
+  public cycleWeather(): WeatherState {
+    const next = nextWeatherState(this.weatherState);
+    this.setWeather(next);
+    return next;
+  }
+
+  public getWeather(): WeatherState {
+    return this.weatherState;
+  }
+
+  public resetRun(): void {
+    if (this.activeVehicle) {
+      this.activeVehicle = null;
+      this.playerRig.root.visible = true;
+    }
+    this.px = PLAYER_SPAWN.x;
+    this.pz = PLAYER_SPAWN.z;
+    this.py = groundHeightAt(this.px, this.pz);
+    this.pvx = 0;
+    this.pvy = 0;
+    this.pvz = 0;
+    this.pyaw = PLAYER_SPAWN.yaw;
+    this.camYaw = 0;
+    this.camPitch = 0.14;
+    this.playerRig.root.position.set(this.px, this.py, this.pz);
+    this.playerRig.root.rotation.y = this.pyaw;
+
+    // Revive & reset guards
+    for (const g of this.guards) {
+      g.hp = g.maxHp;
+      g.x = g.homeX;
+      g.z = g.homeZ;
+      g.y = groundHeightAt(g.x, g.z);
+      g.alerted = false;
+      g.state = 'patrol';
+      g.stateTimer = 1.5;
+      resetCombatPhysicsState(g.physics);
+      g.rig.root.position.set(g.x, g.y, g.z);
+      g.rig.bodyGroup.rotation.set(0, 0, 0);
+      if (g.rig.telegraphRing) g.rig.telegraphRing.visible = false;
+    }
+
+    for (const ped of this.pedestrians) {
+      ped.hitFlashTimer = 0;
+      ped.fleeTimer = 0;
+      resetCombatPhysicsState(ped.physics);
+      ped.rig.bodyGroup.rotation.set(0, 0, 0);
+    }
+
+    // Stand down SFPD patrols, silence siren, clear dialogue & reset cruisers
+    this.lastObservedWantedLevel = 0;
+    this.activeDialogue = null;
+    this.activeDialogueTimer = 0;
+    this.dialogueCooldown = 0.45;
+    this.lastDialogueText = '';
+    this.lastDialogueWantedLevel = 0;
+    this.activeHitMarker = null;
+    this.hitMarkerTimer = 0;
+    this.container.dataset.lastHitKind = '';
+    this.container.dataset.knockedDownCount = '0';
+    this.postFx.reset();
+    this.container.dataset.postfxActive = '0';
+    this.container.dataset.postfxIntensity = '0.000';
+    this.container.dataset.nearbyPolice = '0';
+    gameAudio.stopPoliceSiren();
+    for (const p of this.policeOfficers) {
+      p.active = false;
+      p.hp = p.maxHp;
+      p.state = 'chase';
+      p.stunTimer = 0;
+      p.hitFlashTimer = 0;
+      resetCombatPhysicsState(p.physics);
+      p.rig.root.visible = false;
+      p.rig.bodyGroup.rotation.set(0, 0, 0);
+      if (p.rig.telegraphRing) p.rig.telegraphRing.visible = false;
+    }
+    for (const c of this.policeCruisers) {
+      c.x = c.homeX;
+      c.z = c.homeZ;
+      c.y = groundHeightAt(c.x, c.z);
+      c.pursuing = false;
+      c.speed = 9.5;
+      c.rig.root.position.set(c.x, c.y, c.z);
+      if (c.rig.sirenRed) c.rig.sirenRed.emissiveIntensity = 0.15;
+      if (c.rig.sirenBlue) c.rig.sirenBlue.emissiveIntensity = 0.15;
+    }
+
+    // Rebuild procedural San Francisco traffic cleanly around spawn
+    for (let i = this.vehicles.length - 1; i >= 0; i--) {
+      if (!this.vehicles[i].isPlayerOwned) {
+        this.disposeVehicleRig(this.vehicles[i].rig);
+        this.vehicles.splice(i, 1);
+      }
+    }
+    this.seedProceduralTrafficFleet();
+  }
+
+  // ---- Input Binding ----
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    const code = e.code;
+    if (code === 'Tab') {
+      e.preventDefault();
+      if (this.phase === 'playing') {
+        this.callbacks.onTogglePhone();
+      }
+      return;
+    }
+    if (code === 'Escape') {
+      if (this.overlayOpen) {
+        // Close open overlay via React
+        this.callbacks.onTogglePause();
+      } else if (this.phase === 'playing' || this.phase === 'paused') {
+        this.callbacks.onTogglePause();
+      }
+      return;
+    }
+    if (code === 'KeyP' && !this.overlayOpen && (this.phase === 'playing' || this.phase === 'paused')) {
+      this.callbacks.onTogglePause();
+      return;
+    }
+    if (code === 'KeyI' && this.phase === 'playing') {
+      this.callbacks.onToggleInventory();
+      return;
+    }
+    if (code === 'KeyV' && this.phase === 'playing' && !this.overlayOpen) {
+      this.cycleWeather();
+      return;
+    }
+    if (this.phase !== 'playing' || this.overlayOpen) return;
+
+    if (!this.keysHeld.has(code)) {
+      this.keysJustPressed.add(code);
+    }
+    this.keysHeld.add(code);
+
+    // Quick weapon switch [1-5]
+    const weaponKeys: Record<string, WeaponId> = {
+      Digit1: 'fists',
+      Digit2: 'taser',
+      Digit3: 'pistol',
+      Digit4: 'carbine',
+      Digit5: 'emp',
+    };
+    const wId = weaponKeys[code];
+    if (wId) {
+      const eco = this.callbacks.getEconomy();
+      if (eco.inventory.ownedWeapons.includes(wId)) {
+        this.callbacks.updateEconomy((prev) => ({
+          ...prev,
+          inventory: { ...prev.inventory, equippedWeapon: wId },
+        }));
+        this.syncEquippedWeaponMesh(wId);
+        gameAudio.playUiClick();
+      }
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => {
+    this.keysHeld.delete(e.code);
+    if (e.code === 'Space' && this.pvy > 2.5 && !this.activeVehicle) {
+      // Variable jump height cut on early Space release
+      this.pvy *= 0.48;
+    }
+  };
+
+  private onBlur = () => {
+    this.keysHeld.clear();
+    this.keysJustPressed.clear();
+    this.mouseFireHeld = false;
+    this.pointerDragging = false;
+  };
+
+  private onMouseDown = (e: MouseEvent) => {
+    if (this.phase !== 'playing' || this.overlayOpen) return;
+    if (e.target !== this.renderer.domElement) return;
+    if (e.button === 0) {
+      this.mouseFireHeld = true;
+      this.triggerPlayerAttack();
+    } else if (e.button === 2) {
+      this.pointerDragging = true;
+      this.lastMouseX = e.clientX;
+      this.lastMouseY = e.clientY;
+    }
+  };
+
+  private onMouseUp = (e: MouseEvent) => {
+    if (e.button === 0) this.mouseFireHeld = false;
+    if (e.button === 2) this.pointerDragging = false;
+  };
+
+  private onMouseMove = (e: MouseEvent) => {
+    if (this.phase !== 'playing' || this.overlayOpen) return;
+    if (this.pointerDragging) {
+      const dx = e.clientX - this.lastMouseX;
+      const dy = e.clientY - this.lastMouseY;
+      this.lastMouseX = e.clientX;
+      this.lastMouseY = e.clientY;
+      this.camYaw -= dx * 0.0055;
+      this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.004, 0.08, 0.72);
+    }
+  };
+
+  private onContextMenu = (e: MouseEvent) => {
+    if (e.target === this.renderer.domElement) e.preventDefault();
+  };
+
+  private onResize = () => {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+    this.postFx.setSize(w, h);
+  };
+
+  private bindEvents(): void {
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
+    document.addEventListener('visibilitychange', this.onBlur);
+    window.addEventListener('mousedown', this.onMouseDown);
+    window.addEventListener('mouseup', this.onMouseUp);
+    window.addEventListener('mousemove', this.onMouseMove);
+    window.addEventListener('contextmenu', this.onContextMenu);
+    window.addEventListener('resize', this.onResize);
+  }
+
+  // ---- Combat & Actions ----
+
+  private triggerPlayerAttack(): void {
+    if (this.activeVehicle || this.attackCooldown > 0) return;
+    const eco = this.callbacks.getEconomy();
+    const wId = eco.inventory.equippedWeapon;
+    const weapon = WEAPONS[wId];
+
+    if (weapon.isRanged && (eco.inventory.ammo[wId] ?? 0) <= 0) {
+      this.callbacks.updateEconomy((prev) => ({
+        ...prev,
+        notifications: [
+          ...prev.notifications.slice(-3),
+          { id: Date.now(), text: `${weapon.name} out of ammo — buy more in BayPhone Armory`, tone: 'alert', createdAt: Date.now() },
+        ],
+      }));
+      gameAudio.playUiClick();
+      return;
+    }
+
+    if (eco.vitals.stamina < weapon.staminaCost) return;
+
+    this.attackCooldown = weapon.fireRate;
+    this.attackSwingTimer = 0.22;
+    this.pyaw = this.camYaw + Math.PI; // Snap aim forward along camera heading
+
+    // Deduct ammo & stamina
+    this.callbacks.updateEconomy((prev) => ({
+      ...prev,
+      vitals: {
+        ...prev.vitals,
+        stamina: Math.max(0, prev.vitals.stamina - weapon.staminaCost),
+        staminaDelayTimer: 0.75,
+      },
+      inventory: {
+        ...prev.inventory,
+        ammo: weapon.isRanged
+          ? { ...prev.inventory.ammo, [wId]: Math.max(0, (prev.inventory.ammo[wId] ?? 0) - 1) }
+          : prev.inventory.ammo,
+      },
+    }));
+
+    gameAudio.playWeaponFire(wId);
+    this.trauma = Math.min(1, this.trauma + (wId === 'emp' ? 0.35 : wId === 'carbine' ? 0.14 : 0.18));
+
+    const fwdX = Math.sin(this.pyaw);
+    const fwdZ = Math.cos(this.pyaw);
+    const origin = _v1.set(this.px + fwdX * 0.6, this.py + 1.38, this.pz + fwdZ * 0.6);
+
+    // Muzzle sparks
+    if (weapon.isRanged) {
+      this.emitParticles(origin.x, origin.y, origin.z, 5, wId === 'taser' || wId === 'emp' ? 0x38bdf8 : 0xfbbf24, 5.5, 0.7);
+    }
+
+    // Check guard, active SFPD police, and pedestrian hits within forward aim cone & range
+    let hitGuard: GuardEntity | null = null;
+    let hitPolice: PoliceOfficerEntity | null = null;
+    let hitPed: PedestrianEntity | null = null;
+    let bestDist = weapon.range;
+
+    for (const g of this.guards) {
+      if (g.state === 'ko') continue;
+      const dx = g.x - this.px;
+      const dz = g.z - this.pz;
+      const dist = Math.hypot(dx, dz);
+      if (dist > weapon.range || dist < 0.01) continue;
+      const dot = (dx / dist) * fwdX + (dz / dist) * fwdZ;
+      const minCone = weapon.isRanged ? 0.84 : 0.42;
+      if (dot >= minCone && dist < bestDist) {
+        bestDist = dist;
+        hitGuard = g;
+        hitPolice = null;
+        hitPed = null;
+      }
+    }
+
+    for (const p of this.policeOfficers) {
+      if (!p.active || p.state === 'ko') continue;
+      const dx = p.x - this.px;
+      const dz = p.z - this.pz;
+      const dist = Math.hypot(dx, dz);
+      if (dist > weapon.range || dist < 0.01) continue;
+      const dot = (dx / dist) * fwdX + (dz / dist) * fwdZ;
+      const minCone = weapon.isRanged ? 0.84 : 0.42;
+      if (dot >= minCone && dist < bestDist) {
+        bestDist = dist;
+        hitPolice = p;
+        hitGuard = null;
+        hitPed = null;
+      }
+    }
+
+    for (const ped of this.pedestrians) {
+      const dx = ped.x - this.px;
+      const dz = ped.z - this.pz;
+      const dist = Math.hypot(dx, dz);
+      if (dist > weapon.range || dist < 0.01) continue;
+      const dot = (dx / dist) * fwdX + (dz / dist) * fwdZ;
+      const minCone = weapon.isRanged ? 0.84 : 0.42;
+      if (dot >= minCone && dist < bestDist) {
+        bestDist = dist;
+        hitPed = ped;
+        hitGuard = null;
+        hitPolice = null;
+      }
+    }
+
+    const hitTargetPos = hitGuard
+      ? _v2.set(hitGuard.x, hitGuard.y + 1.25, hitGuard.z)
+      : hitPolice
+        ? _v2.set(hitPolice.x, hitPolice.y + 1.25, hitPolice.z)
+        : hitPed
+          ? _v2.set(hitPed.x, groundHeightAt(hitPed.x, hitPed.z) + 1.2, hitPed.z)
+          : _v2.set(origin.x + fwdX * weapon.range, origin.y - 0.15, origin.z + fwdZ * weapon.range);
+
+    if (weapon.isRanged) {
+      const beamHex = wId === 'emp' ? 0x22d3ee : wId === 'taser' ? 0x38bdf8 : 0xfde047;
+      this.spawnTracer(origin.clone(), hitTargetPos.clone(), beamHex);
+    }
+
+    // Firing a loud weapon alerts nearby corporate security
+    if (wId === 'pistol' || wId === 'carbine' || wId === 'emp') {
+      for (const g of this.guards) {
+        if (g.state !== 'ko' && Math.hypot(g.x - this.px, g.z - this.pz) < 32) {
+          g.alerted = true;
+          if (g.state === 'patrol') g.state = 'chase';
+        }
+      }
+    }
+
+    if (hitGuard) {
+      hitGuard.hp -= weapon.damage;
+      hitGuard.hitFlashTimer = 0.09;
+      hitGuard.alerted = true;
+      if (wId === 'taser' || wId === 'emp') {
+        hitGuard.stunTimer = wId === 'emp' ? 2.4 : 1.8;
+      }
+
+      const isKill = hitGuard.hp <= 0;
+      const impactDirX = hitGuard.x - this.px || fwdX;
+      const impactDirZ = hitGuard.z - this.pz || fwdZ;
+      // Face incoming impact so negative bodyPitch throws guard backward away from weapon
+      hitGuard.yaw = Math.atan2(-impactDirX, -impactDirZ);
+      const impact = applyCombatImpact(
+        hitGuard.physics,
+        wId,
+        impactDirX,
+        impactDirZ,
+        hitGuard.archetype,
+        isKill,
+        hitGuard.strafeSign >= 0 ? 1 : -1,
+      );
+      if (impact.knockedDown && hitGuard.rig.telegraphRing) {
+        hitGuard.rig.telegraphRing.visible = false;
+      }
+
+      this.triggerHitMarker(impact.hitKind, weapon.damage, wId);
+      gameAudio.playHit(isKill || impact.knockedDown || wId === 'emp');
+      this.emitParticles(
+        hitGuard.x,
+        hitGuard.y + 1.2 + hitGuard.physics.airY,
+        hitGuard.z,
+        isKill || impact.knockedDown ? 20 : 10,
+        wId === 'emp' ? 0x22d3ee : 0xf59e0b,
+        isKill || impact.knockedDown ? 7.5 : 5,
+        isKill || impact.knockedDown ? 1.15 : 0.85,
+      );
+
+      if (isKill) {
+        hitGuard.state = 'ko';
+        hitGuard.stateTimer = 14.0; // Respawn guard patrol later
+        if (hitGuard.rig.telegraphRing) hitGuard.rig.telegraphRing.visible = false;
+        this.hitstopTimer = 0.055; // 55ms crisp KO hitstop
+        this.trauma = Math.min(1, this.trauma + 0.35);
+
+        const bounty = hitGuard.archetype === 'juggernaut' ? 550 : hitGuard.archetype === 'marksman' ? 320 : 220;
+        let escalated = false;
+        let newWantedLevel = 0;
+        this.callbacks.updateEconomy((prev) => {
+          const withBounty: EconomyState = {
+            ...prev,
+            cash: prev.cash + bounty,
+            guardsNeutralized: prev.guardsNeutralized + 1,
+            notifications: [
+              ...prev.notifications.slice(-3),
+              { id: Date.now(), text: `Security neutralized (+$${bounty} seized)`, tone: 'cash', createdAt: Date.now() },
+            ],
+          };
+          const crimeRes = applyCrimeHeat(withBounty, 'neutralize_guard');
+          escalated = crimeRes.escalated;
+          newWantedLevel = crimeRes.wantedLevel;
+          return recordMissionAction(crimeRes.state, { type: 'neutralize_guard' });
+        });
+        if (escalated) {
+          this.lastObservedWantedLevel = newWantedLevel;
+          gameAudio.playWantedEscalationSiren(newWantedLevel);
+        }
+      } else {
+        this.hitstopTimer = impact.knockedDown ? 0.042 : 0.03;
+      }
+    } else if (hitPolice) {
+      hitPolice.hp -= weapon.damage;
+      hitPolice.hitFlashTimer = 0.09;
+      if (wId === 'taser' || wId === 'emp') {
+        hitPolice.stunTimer = wId === 'emp' ? 2.2 : 1.6;
+      }
+
+      const isKill = hitPolice.hp <= 0;
+      const impactDirX = hitPolice.x - this.px || fwdX;
+      const impactDirZ = hitPolice.z - this.pz || fwdZ;
+      hitPolice.yaw = Math.atan2(-impactDirX, -impactDirZ);
+      const impact = applyCombatImpact(
+        hitPolice.physics,
+        wId,
+        impactDirX,
+        impactDirZ,
+        hitPolice.heavySwat ? 'heavy_swat' : 'police',
+        isKill,
+        hitPolice.strafeSign >= 0 ? 1 : -1,
+      );
+      if (impact.knockedDown && hitPolice.rig.telegraphRing) {
+        hitPolice.rig.telegraphRing.visible = false;
+      }
+
+      this.triggerHitMarker(impact.hitKind, weapon.damage, wId);
+      gameAudio.playHit(isKill || impact.knockedDown || wId === 'emp');
+      this.emitParticles(
+        hitPolice.x,
+        hitPolice.y + 1.2 + hitPolice.physics.airY,
+        hitPolice.z,
+        isKill || impact.knockedDown ? 20 : 10,
+        0x3b82f6,
+        isKill || impact.knockedDown ? 7.5 : 5,
+        isKill || impact.knockedDown ? 1.15 : 0.85,
+      );
+
+      let escalated = false;
+      let newWantedLevel = 0;
+      if (isKill) {
+        hitPolice.state = 'ko';
+        hitPolice.stateTimer = 11.0;
+        if (hitPolice.rig.telegraphRing) hitPolice.rig.telegraphRing.visible = false;
+        this.hitstopTimer = 0.055;
+        this.trauma = Math.min(1, this.trauma + 0.35);
+        this.callbacks.updateEconomy((prev) => {
+          const crimeRes = applyCrimeHeat(
+            {
+              ...prev,
+              guardsNeutralized: prev.guardsNeutralized + 1,
+            },
+            'neutralize_police',
+          );
+          escalated = crimeRes.escalated;
+          newWantedLevel = crimeRes.wantedLevel;
+          return crimeRes.state;
+        });
+      } else {
+        this.hitstopTimer = impact.knockedDown ? 0.042 : 0.03;
+        this.callbacks.updateEconomy((prev) => {
+          const crimeRes = applyCrimeHeat(prev, 'assault_officer');
+          escalated = crimeRes.escalated;
+          newWantedLevel = crimeRes.wantedLevel;
+          return crimeRes.state;
+        });
+      }
+      if (escalated) {
+        this.lastObservedWantedLevel = newWantedLevel;
+        gameAudio.playWantedEscalationSiren(newWantedLevel);
+      }
+    } else if (hitPed) {
+      hitPed.hitFlashTimer = 0.09;
+      hitPed.fleeTimer = 6.0;
+      const impactDirX = hitPed.x - this.px || fwdX;
+      const impactDirZ = hitPed.z - this.pz || fwdZ;
+      hitPed.yaw = Math.atan2(-impactDirX, -impactDirZ);
+      const impact = applyCombatImpact(
+        hitPed.physics,
+        wId,
+        impactDirX,
+        impactDirZ,
+        'civilian',
+        false,
+        hitPed.dir,
+      );
+
+      this.triggerHitMarker(impact.hitKind, weapon.damage, wId);
+      gameAudio.playHit(impact.knockedDown || wId === 'emp');
+      this.emitParticles(
+        hitPed.x,
+        groundHeightAt(hitPed.x, hitPed.z) + 1.15 + hitPed.physics.airY,
+        hitPed.z,
+        impact.knockedDown ? 14 : 8,
+        wId === 'emp' ? 0x22d3ee : 0xfbbf24,
+        6.0,
+        0.95,
+      );
+      this.hitstopTimer = impact.knockedDown ? 0.038 : 0.025;
+
+      let escalated = false;
+      let newWantedLevel = 0;
+      this.callbacks.updateEconomy((prev) => {
+        const crimeRes = applyCrimeHeat(prev, 'assault_civilian');
+        escalated = crimeRes.escalated;
+        newWantedLevel = crimeRes.wantedLevel;
+        return crimeRes.state;
+      });
+      if (escalated) {
+        this.lastObservedWantedLevel = newWantedLevel;
+        gameAudio.playWantedEscalationSiren(newWantedLevel);
+      }
+    }
+  }
+
+  private triggerHitMarker(kind: HitMarkerKind, damage: number, weaponId: WeaponId): void {
+    const duration = kind === 'hit' ? 0.28 : 0.44;
+    this.hitMarkerDuration = duration;
+    this.hitMarkerTimer = duration;
+    this.activeHitMarker = {
+      id: this.nextHitMarkerId++,
+      kind,
+      damage,
+      weaponId,
+      intensity: 1,
+    };
+    this.container.dataset.lastHitKind = kind;
+    this.hudSyncAccum = 0.2;
+  }
+
+  private applyCombatLimbPose(
+    rig: ArticulatedHumanRig,
+    physics: CombatPhysicsState,
+    isDownOrAirborne: boolean,
+  ): void {
+    if (!isDownOrAirborne) return;
+    const pitchNorm = Math.min(1, Math.abs(physics.bodyPitch) / (Math.PI * 0.45));
+    const flail = physics.airY > 0.08 ? Math.sin(this.elapsed * 22) * 0.35 : 0;
+    rig.leftArm.rotation.x = -1.1 * pitchNorm + flail;
+    rig.rightArm.rotation.x = -1.25 * pitchNorm - flail;
+    rig.leftLeg.rotation.x = 0.38 * pitchNorm - flail * 0.5;
+    rig.rightLeg.rotation.x = -0.22 * pitchNorm + flail * 0.5;
+  }
+
+  private handleInteractions(): InteractPrompt | null {
+    const economy = this.callbacks.getEconomy();
+
+    // 1. Check nearby vehicle to Enter/Exit [F]
+    if (this.activeVehicle) {
+      if (this.keysJustPressed.has('KeyF')) {
+        const v = this.activeVehicle;
+        this.activeVehicle = null;
+        this.px = v.x - Math.cos(v.yaw) * 2.4;
+        this.pz = v.z + Math.sin(v.yaw) * 2.4;
+        const safe = resolveWorldCollisions(this.px, this.pz, 0.55);
+        this.px = safe.x;
+        this.pz = safe.z;
+        this.py = groundHeightAt(this.px, this.pz);
+        this.playerRig.root.visible = true;
+        this.playerRig.root.position.set(this.px, this.py, this.pz);
+        gameAudio.playCarDoor();
+      }
+      return null;
+    }
+
+    let nearestVehicle: VehicleEntity | null = null;
+    let bestVehDist = 4.8;
+    for (const v of this.vehicles) {
+      const d = Math.hypot(v.x - this.px, v.z - this.pz);
+      if (d < bestVehDist) {
+        bestVehDist = d;
+        nearestVehicle = v;
+      }
+    }
+
+    if (nearestVehicle && this.keysJustPressed.has('KeyF')) {
+      this.activeVehicle = nearestVehicle;
+      nearestVehicle.isTraffic = false; // Player takes command
+      this.playerRig.root.visible = false;
+      gameAudio.playCarDoor();
+      return null;
+    }
+
+    // 2. Check nearby Tech Campus entrance [E]
+    let nearestCampus: CompanyId | null = null;
+    let bestCampusDist = 15.5;
+    for (const b of SF_BUILDINGS) {
+      if (!b.companyId) continue;
+      const doorX = b.x;
+      const doorZ = b.z + b.depth * 0.5 + 2.4;
+      const d = Math.hypot(doorX - this.px, doorZ - this.pz);
+      if (d < bestCampusDist) {
+        bestCampusDist = d;
+        nearestCampus = b.companyId;
+      }
+    }
+
+    if (nearestCampus && this.keysJustPressed.has('KeyE')) {
+      gameAudio.playUiClick();
+      this.callbacks.onOpenCampus(nearestCampus);
+      return null;
+    }
+
+    // 3. Check nearby owned Real Estate Safe House [E]
+    for (const prop of economy.properties) {
+      if (!prop.owned) continue;
+      const d = Math.hypot(prop.x - this.px, prop.z + 10.5 - this.pz);
+      if (d < 9.5) {
+        if (this.keysJustPressed.has('KeyE')) {
+          gameAudio.playCash();
+          this.callbacks.onRestAtProperty();
+          return null;
+        }
+        return {
+          type: 'property',
+          id: prop.id,
+          label: `Rest at ${prop.name}`,
+          sublabel: 'Restore 100% Health, Stamina & Clear Wanted Heat',
+          key: 'E',
+        };
+      }
+    }
+
+    if (nearestCampus) {
+      const comp = TECH_COMPANIES[nearestCampus];
+      return {
+        type: 'campus',
+        id: comp.id,
+        label: `Enter ${comp.name} HQ`,
+        sublabel: 'Work Tech Shift or Steal Trade Secrets',
+        key: 'E',
+      };
+    }
+
+    if (nearestVehicle) {
+      return {
+        type: 'vehicle',
+        id: nearestVehicle.id,
+        label: `Drive ${nearestVehicle.name}`,
+        sublabel: nearestVehicle.isPlayerOwned ? 'Personal Vehicle' : 'Street Vehicle',
+        key: 'F',
+      };
+    }
+
+    // 4. Nearby pedestrian talk interaction [T] when calm
+    if (economy.wantedLevel === 0) {
+      let nearestPed: PedestrianEntity | null = null;
+      let bestPedDist = 7.8;
+      for (const ped of this.pedestrians) {
+        const d = Math.hypot(ped.x - this.px, ped.z - this.pz);
+        if (d < bestPedDist) {
+          bestPedDist = d;
+          nearestPed = ped;
+        }
+      }
+      if (nearestPed) {
+        const pedDistrict = getDistrictName(nearestPed.x, nearestPed.z);
+        if (this.keysJustPressed.has('KeyT')) {
+          this.triggerNpcDialogue(
+            {
+              id: nearestPed.id,
+              speaker: nearestPed.speaker,
+              role: 'civilian',
+              x: nearestPed.x,
+              z: nearestPed.z,
+              active: true,
+            },
+            economy.wantedLevel,
+            pedDistrict,
+          );
+          return null;
+        }
+        return {
+          type: 'npc',
+          id: nearestPed.id,
+          label: `Talk to ${nearestPed.speaker}`,
+          sublabel: pedDistrict,
+          key: 'T',
+        };
+      }
+    }
+
+    return null;
+  }
+
+  private triggerNpcDialogue(candidate: DialogueCandidate, wantedLevel: number, district: string): void {
+    const newsImpact = computeCityNewsImpact(this.callbacks.getEconomy().newsFeed);
+    const line = selectContextualNpcDialogue({
+      npcId: candidate.id,
+      speaker: candidate.speaker,
+      role: candidate.role,
+      district,
+      wantedLevel,
+      weather: this.weatherState,
+      newsMood: newsImpact.npcMood,
+      lastLineText: this.lastDialogueText,
+    });
+    this.activeDialogue = line;
+    this.lastDialogueText = line.text;
+    this.activeDialogueTimer = wantedLevel > 0 ? 4.2 : 5.0;
+    this.dialogueCooldown = wantedLevel > 0 ? 4.4 : 7.2;
+    this.hudSyncAccum = 0.2;
+    gameAudio.playDialogueChirp(line.tone);
+  }
+
+  private updateNpcDialogue(dt: number, wantedLevel: number, currentDistrict: string): void {
+    if (this.activeDialogueTimer > 0) {
+      this.activeDialogueTimer -= dt;
+      if (this.activeDialogueTimer <= 0) {
+        this.activeDialogue = null;
+        this.hudSyncAccum = 0.2;
+      }
+    }
+
+    // Immediate reaction window whenever Wanted Level escalates
+    if (wantedLevel > this.lastDialogueWantedLevel) {
+      this.dialogueCooldown = Math.min(this.dialogueCooldown, 0.35);
+    }
+    this.lastDialogueWantedLevel = wantedLevel;
+
+    if (this.dialogueCooldown > 0) {
+      this.dialogueCooldown -= dt;
+      return;
+    }
+
+    // Reuse scratch candidate array to avoid per-frame allocations
+    this.dialogueCandidates.length = 0;
+    for (let i = 0; i < this.pedestrians.length; i++) {
+      const p = this.pedestrians[i];
+      this.dialogueCandidates.push({
+        id: p.id,
+        speaker: p.speaker,
+        role: 'civilian',
+        x: p.x,
+        z: p.z,
+        active: true,
+      });
+    }
+    for (let i = 0; i < this.guards.length; i++) {
+      const g = this.guards[i];
+      const compName = TECH_COMPANIES[g.companyId]?.name ?? 'Corporate';
+      this.dialogueCandidates.push({
+        id: g.id,
+        speaker: `${compName} Security`,
+        role: 'guard',
+        x: g.x,
+        z: g.z,
+        active: g.state !== 'ko',
+      });
+    }
+    for (let i = 0; i < this.policeOfficers.length; i++) {
+      const p = this.policeOfficers[i];
+      this.dialogueCandidates.push({
+        id: p.id,
+        speaker: p.heavySwat ? 'SFPD Tactical' : 'SFPD Officer',
+        role: 'police',
+        x: p.x,
+        z: p.z,
+        active: p.active && p.state !== 'ko',
+      });
+    }
+    for (let i = 0; i < this.policeCruisers.length; i++) {
+      const c = this.policeCruisers[i];
+      this.dialogueCandidates.push({
+        id: c.id,
+        speaker: 'SFPD Dispatch Cruiser',
+        role: 'police',
+        x: c.x,
+        z: c.z,
+        active: c.pursuing,
+      });
+    }
+
+    const nearest = findNearestDialogueNpc(this.px, this.pz, this.dialogueCandidates, wantedLevel);
+    if (!nearest) return;
+
+    const npcDistrict = getDistrictName(nearest.x, nearest.z) || currentDistrict;
+    this.triggerNpcDialogue(nearest, wantedLevel, npcDistrict);
+  }
+
+  // ---- Main Simulation Tick ----
+
+  private updateWeather(dt: number): void {
+    // Natural weather cycle during active play if left untouched
+    if (this.phase === 'playing' && !this.overlayOpen) {
+      this.weatherAutoTimer -= dt;
+      if (this.weatherAutoTimer <= 0) {
+        this.setWeather(nextWeatherState(this.weatherState), true);
+      }
+    }
+
+    blendWeatherInPlace(this.blendedWeather, this.weatherState, dt, 2.8);
+    const bw = this.blendedWeather;
+
+    // 1. Fog, background, and dynamic sky gradient
+    const fog = this.scene.fog as THREE.FogExp2;
+    fog.density = bw.fogDensity;
+    fog.color.setRGB(bw.fogColor.r, bw.fogColor.g, bw.fogColor.b);
+    (this.scene.background as THREE.Color).setRGB(bw.fogColor.r, bw.fogColor.g, bw.fogColor.b);
+    this.skyMat.uniforms.uTopColor.value.setRGB(bw.skyTopColor.r, bw.skyTopColor.g, bw.skyTopColor.b);
+    this.skyMat.uniforms.uHorizonColor.value.setRGB(bw.skyHorizonColor.r, bw.skyHorizonColor.g, bw.skyHorizonColor.b);
+    this.skyMat.uniforms.uFogColor.value.setRGB(bw.fogColor.r, bw.fogColor.g, bw.fogColor.b);
+
+    // 2. Key sun, hemisphere fill, rim light & tone mapping exposure
+    this.sunLight.intensity = bw.sunIntensity;
+    this.sunLight.color.setRGB(bw.sunColor.r, bw.sunColor.g, bw.sunColor.b);
+    this.hemiLight.intensity = bw.hemiIntensity;
+    this.hemiLight.color.setRGB(bw.hemiSkyColor.r, bw.hemiSkyColor.g, bw.hemiSkyColor.b);
+    this.hemiLight.groundColor.setRGB(bw.hemiGroundColor.r, bw.hemiGroundColor.g, bw.hemiGroundColor.b);
+    this.rimLight.intensity = bw.rimIntensity;
+    this.renderer.toneMappingExposure = bw.exposure;
+
+    // 3. Wet road surface specular response, street lamps & vehicle headlights
+    for (let i = 0; i < this.roadMaterials.length; i++) {
+      this.roadMaterials[i].roughness = bw.asphaltRoughness;
+      this.roadMaterials[i].metalness = bw.asphaltMetalness;
+    }
+    this.lampBulbMat.emissiveIntensity = bw.lampEmissiveIntensity;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      this.vehicles[i].rig.headlights.emissiveIntensity = bw.headlightIntensity;
+    }
+
+    // 4. Dynamic procedural Web Audio weather soundscape (city breeze, fog wind/foghorn, rain/thunder)
+    const ambientProfile = computeWeatherAmbientAudioProfile(
+      this.weatherState,
+      bw.rainIntensity,
+      this.phase === 'playing',
+    );
+    gameAudio.updateWeatherAmbience(ambientProfile, dt);
+    this.container.dataset.ambientTrack = gameAudio.getActiveWeatherTrack();
+
+    // 5. Instanced 3D wind-slanted rain streaks centered on camera/player
+    if (bw.rainIntensity > 0.03) {
+      this.rainMesh.visible = true;
+      this.rainMat.opacity = bw.rainIntensity * 0.62;
+      const centerX = this.phase === 'title' ? this.camera.position.x : this.px;
+      const centerY = this.phase === 'title' ? this.camera.position.y - 8 : this.py;
+      const centerZ = this.phase === 'title' ? this.camera.position.z : this.pz;
+      _quat.setFromAxisAngle(_v1.set(0, 0, 1), 0.14); // Pacific crosswind slant
+      _scale.set(1, 0.7 + bw.rainIntensity * 0.75, 1);
+
+      for (let i = 0; i < RAIN_COUNT; i++) {
+        this.rainY[i] -= this.rainSpeed[i] * dt;
+        this.rainX[i] -= 2.8 * dt;
+        if (this.rainY[i] < -2) {
+          this.rainY[i] = 24 + Math.random() * 6;
+          this.rainX[i] = (Math.random() - 0.5) * 56;
+          this.rainZ[i] = (Math.random() - 0.5) * 56;
+        }
+        _mat4.compose(
+          _v2.set(centerX + this.rainX[i], centerY + this.rainY[i], centerZ + this.rainZ[i]),
+          _quat,
+          _scale,
+        );
+        this.rainMesh.setMatrixAt(i, _mat4);
+      }
+      this.rainMesh.instanceMatrix.needsUpdate = true;
+    } else if (this.rainMesh.visible) {
+      this.rainMesh.visible = false;
+    }
+  }
+
+  private updateSimulation(dt: number): void {
+    this.elapsed += dt;
+
+    // Smoothly advance San Francisco procedural weather (lighting, fog, wet roads, rain)
+    this.updateWeather(dt);
+
+    // Gentle bay water animation & pulsing entrance beacons
+    this.waterMesh.position.y = -0.75 + Math.sin(this.elapsed * 1.1) * 0.08;
+    for (let i = 0; i < this.beaconMeshes.length; i++) {
+      const m = this.beaconMeshes[i];
+      const s = 1 + Math.sin(this.elapsed * 3.2 + i) * 0.1;
+      m.scale.set(s, s, 1);
+    }
+
+    // Update ambient traffic cars even on Title Screen for a living SF world
+    this.updateTrafficVehicles(dt);
+    this.updatePedestrians(dt);
+
+    if (this.phase === 'title') {
+      gameAudio.stopPoliceSiren();
+      this.postFx.update(dt, this.elapsed, INACTIVE_WANTED_POST_FX);
+      this.container.dataset.postfxActive = this.postFx.isEffectActive() ? '1' : '0';
+      this.container.dataset.postfxIntensity = this.postFx.getActiveIntensity().toFixed(3);
+      this.titleAngle += dt * 0.085;
+      // Wide Bayfront vista placing calm Bay water/sky on the left third and SF skyline + Golden Gate on the right two-thirds
+      const sweep = Math.sin(this.titleAngle) * 26;
+      this.camera.position.set(108 + Math.cos(this.titleAngle) * 14, 34 + Math.sin(this.titleAngle * 1.4) * 3, -6 + sweep);
+      this.camera.lookAt(8, 20, -48);
+      return;
+    }
+
+    if (this.phase !== 'playing' || this.overlayOpen) {
+      gameAudio.stopPoliceSiren();
+      this.postFx.update(dt, this.elapsed, INACTIVE_WANTED_POST_FX);
+      this.container.dataset.postfxActive = this.postFx.isEffectActive() ? '1' : '0';
+      this.container.dataset.postfxIntensity = this.postFx.getActiveIntensity().toFixed(3);
+      this.keysJustPressed.clear();
+      return;
+    }
+
+    // Always decay camera trauma, hit-marker flash & particle tracers in real dt (even during hitstop)
+    this.trauma = Math.max(0, this.trauma - dt * 1.8);
+    this.updateParticlesAndTracers(dt);
+    if (this.hitMarkerTimer > 0 && this.activeHitMarker) {
+      this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
+      if (this.hitMarkerTimer <= 0) {
+        this.activeHitMarker = null;
+        this.hudSyncAccum = 0.2;
+      } else {
+        this.activeHitMarker = {
+          ...this.activeHitMarker,
+          intensity: Math.max(0, Math.min(1, this.hitMarkerTimer / Math.max(0.05, this.hitMarkerDuration))),
+        };
+      }
+    }
+
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      this.updateCamera(dt);
+      this.keysJustPressed.clear();
+      return;
+    }
+
+    // Camera keyboard orbit (Q / E when not near interactable, or ArrowLeft/ArrowRight)
+    if (this.keysHeld.has('KeyQ')) this.camYaw += 2.1 * dt;
+    if (this.keysHeld.has('KeyC')) this.camYaw -= 2.1 * dt;
+
+    const prompt = this.handleInteractions();
+
+    // Update Player Movement (Vehicle vs On-Foot)
+    let isMoving = false;
+    let isSprinting = false;
+
+    if (this.activeVehicle) {
+      this.updatePlayerDriving(dt);
+      isMoving = Math.abs(this.activeVehicle.speed) > 0.5;
+    } else {
+      const res = this.updatePlayerOnFoot(dt);
+      isMoving = res.isMoving;
+      isSprinting = res.isSprinting;
+    }
+
+    // Auto-fire for rapid carbine or held J key (prevents dropped shots during cooldown/hitstop)
+    this.attackCooldown = Math.max(0, this.attackCooldown - dt);
+    if (this.attackSwingTimer > 0) this.attackSwingTimer = Math.max(0, this.attackSwingTimer - dt);
+    if (
+      this.keysJustPressed.has('KeyJ') ||
+      this.keysHeld.has('KeyJ') ||
+      (this.mouseFireHeld && this.callbacks.getEconomy().inventory.equippedWeapon === 'carbine')
+    ) {
+      this.triggerPlayerAttack();
+    }
+
+    // Update Security Guards & SFPD Police AI Patrols
+    this.updateGuards(dt);
+    this.updatePolicePatrols(dt);
+
+    // Update Vitals (Health/Stamina Regen), Wanted Heat Decay, Day Clock & Daily Missions
+    this.stockTickAccum += dt;
+    this.rentTickAccum += dt;
+    this.missionCheckAccum += dt;
+    const shouldTickStock = this.stockTickAccum >= 4.0;
+    if (shouldTickStock) this.stockTickAccum = 0;
+    const shouldCheckMissions = this.missionCheckAccum >= 0.45;
+    if (shouldCheckMissions) this.missionCheckAccum = 0;
+    const currentDistrict = getDistrictName(this.px, this.pz);
+    let missionJustCompleted = false;
+
+    let nearestPoliceDist = Infinity;
+    let nearbyPoliceCount = 0;
+    for (let i = 0; i < this.policeCruisers.length; i++) {
+      const c = this.policeCruisers[i];
+      if (!c.pursuing) continue;
+      const d = Math.hypot(c.x - this.px, c.z - this.pz);
+      if (d < nearestPoliceDist) nearestPoliceDist = d;
+      if (d <= 48) nearbyPoliceCount++;
+    }
+    for (let i = 0; i < this.policeOfficers.length; i++) {
+      const p = this.policeOfficers[i];
+      if (!p.active || p.state === 'ko') continue;
+      const d = Math.hypot(p.x - this.px, p.z - this.pz);
+      if (d < nearestPoliceDist) nearestPoliceDist = d;
+      if (d <= 44) nearbyPoliceCount++;
+    }
+
+    const liveEconomy = this.callbacks.getEconomy();
+    const visionMult = this.blendedWeather.guardVisionMultiplier;
+    const liveWantedTier = getWantedTier(liveEconomy.wantedLevel);
+    const livePoliceSight = Math.max(24, liveWantedTier.detectionRange * 0.55) * visionMult;
+    const nearAlertGuard = this.guards.some(
+      (g) => g.alerted && g.state !== 'ko' && Math.hypot(g.x - this.px, g.z - this.pz) < 26 * visionMult,
+    );
+    const nearPolice =
+      this.policeOfficers.some(
+        (p) => p.active && p.state !== 'ko' && Math.hypot(p.x - this.px, p.z - this.pz) < livePoliceSight,
+      ) ||
+      this.policeCruisers.some(
+        (c) => c.pursuing && Math.hypot(c.x - this.px, c.z - this.pz) < 34 * visionMult,
+      );
+    const pursuedClose = nearAlertGuard || nearPolice;
+
+    let sirenWantedLevel = liveEconomy.wantedLevel;
+    let sirenWantedHeat = liveEconomy.wantedHeat;
+    let sirenPursuedClose = pursuedClose;
+
+    this.callbacks.updateEconomy((prev) => {
+      let next = prev;
+      const nextVitals = tickVitals(prev.vitals, dt, isSprinting, isMoving);
+      // Wanted Heat holds while pursued closely by SFPD patrols or alert guards; decays once evaded
+      const decayRes = tickWantedDecay(
+        prev.wantedHeat,
+        prev.wantedLevel,
+        dt,
+        pursuedClose,
+      );
+      sirenWantedLevel = decayRes.wantedLevel;
+      sirenWantedHeat = decayRes.wantedHeat;
+      sirenPursuedClose = pursuedClose;
+      const rawMinutes = prev.gameTimeMinutes + dt * 1.2;
+      const crossedMidnight = rawMinutes >= 1440;
+      next = {
+        ...next,
+        vitals: nextVitals,
+        wantedHeat: decayRes.wantedHeat,
+        wantedLevel: decayRes.wantedLevel,
+        gameTimeMinutes: rawMinutes % 1440,
+      };
+      if (decayRes.cleared) {
+        next = {
+          ...next,
+          notifications: [
+            ...next.notifications.slice(-3),
+            {
+              id: Date.now(),
+              text: 'Wanted Level cleared — SFPD patrols standing down',
+              tone: 'neutral',
+              createdAt: Date.now(),
+            },
+          ],
+        };
+      }
+      if (crossedMidnight) {
+        next = advanceToNextDayMissions(next);
+      }
+      if (shouldCheckMissions) {
+        const res = checkSpatialMissionProgress(next, this.px, this.pz, currentDistrict);
+        if (res.completedCount > 0) {
+          missionJustCompleted = true;
+          next = res.state;
+        }
+      }
+      if (this.rentTickAccum >= 2.0) {
+        next = accrueRentalIncome(next, this.rentTickAccum);
+      }
+      if (shouldTickStock) {
+        next = tickStockMarket(next);
+      }
+      return next;
+    });
+    if (missionJustCompleted) {
+      gameAudio.playCash();
+    }
+
+    // Trigger escalation stinger if Wanted Level climbed from any source, and smoothly drive continuous SFPD siren
+    if (sirenWantedLevel > this.lastObservedWantedLevel) {
+      gameAudio.playWantedEscalationSiren(sirenWantedLevel);
+    }
+    this.lastObservedWantedLevel = sirenWantedLevel;
+    this.updateNpcDialogue(dt, sirenWantedLevel, currentDistrict);
+    const postFxTarget = computeWantedPostFxState({
+      wantedLevel: sirenWantedLevel,
+      nearbyPoliceCount,
+      nearestPoliceDist,
+      isActive: this.phase === 'playing' && !this.overlayOpen,
+    });
+    this.postFx.update(dt, this.elapsed, postFxTarget);
+    this.container.dataset.postfxActive = this.postFx.isEffectActive() ? '1' : '0';
+    this.container.dataset.postfxIntensity = this.postFx.getActiveIntensity().toFixed(3);
+    this.container.dataset.nearbyPolice = String(nearbyPoliceCount);
+    gameAudio.updatePoliceSiren(
+      computePoliceSirenProfile({
+        wantedLevel: sirenWantedLevel,
+        wantedHeat: sirenWantedHeat,
+        nearestPoliceDist,
+        isPursuedClose: sirenPursuedClose,
+        isActive: this.phase === 'playing' && !this.overlayOpen,
+      }),
+    );
+    if (this.rentTickAccum >= 2.0) this.rentTickAccum = 0;
+
+    // Position 3D tracked daily mission beacon if active & spatial
+    const trackedEco = this.callbacks.getEconomy();
+    const trackedMission = trackedEco.dailyMissions.find(
+      (m) => m.id === trackedEco.trackedMissionId && m.status === 'active' && m.targetX !== undefined && m.targetZ !== undefined,
+    );
+    if (trackedMission && trackedMission.targetX !== undefined && trackedMission.targetZ !== undefined) {
+      this.missionBeacon.visible = true;
+      const by = groundHeightAt(trackedMission.targetX, trackedMission.targetZ);
+      this.missionBeacon.position.set(trackedMission.targetX, by, trackedMission.targetZ);
+      const pulse = 1 + Math.sin(this.elapsed * 3.8) * 0.14;
+      this.missionBeacon.scale.set(pulse, 1, pulse);
+    } else {
+      this.missionBeacon.visible = false;
+    }
+
+    // Update Camera Rig
+    this.updateCamera(dt);
+
+    // Sync HUD snapshot at ~10Hz
+    this.hudSyncAccum += dt;
+    if (this.hudSyncAccum >= 0.095) {
+      this.hudSyncAccum = 0;
+      this.emitHudSnapshot(prompt, isSprinting);
+    }
+
+    this.keysJustPressed.clear();
+  }
+
+  private updatePlayerOnFoot(dt: number): { isMoving: boolean; isSprinting: boolean } {
+    let inputX = 0;
+    let inputZ = 0;
+    if (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp')) inputZ -= 1;
+    if (this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown')) inputZ += 1;
+    if (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft')) inputX -= 1;
+    if (this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight')) inputX += 1;
+
+    const eco = this.callbacks.getEconomy();
+    const isMoving = inputX !== 0 || inputZ !== 0;
+    const wantsSprint =
+      (this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight')) &&
+      isMoving &&
+      eco.vitals.stamina > 2;
+
+    const maxSpeed = wantsSprint ? 11.4 : 6.4;
+
+    if (isMoving) {
+      const len = Math.hypot(inputX, inputZ);
+      inputX /= len;
+      inputZ /= len;
+      // Rotate movement vector by camera yaw
+      const sinY = Math.sin(this.camYaw);
+      const cosY = Math.cos(this.camYaw);
+      const worldX = inputX * cosY + inputZ * sinY;
+      const worldZ = -inputX * sinY + inputZ * cosY;
+
+      const damp = 1 - Math.exp(-14 * dt);
+      this.pvx += (worldX * maxSpeed - this.pvx) * damp;
+      this.pvz += (worldZ * maxSpeed - this.pvz) * damp;
+
+      // Smoothly turn protagonist toward movement direction
+      const targetYaw = Math.atan2(worldX, worldZ);
+      let deltaYaw = targetYaw - this.pyaw;
+      while (deltaYaw > Math.PI) deltaYaw -= Math.PI * 2;
+      while (deltaYaw < -Math.PI) deltaYaw += Math.PI * 2;
+      this.pyaw += deltaYaw * (1 - Math.exp(-14 * dt));
+    } else {
+      const friction = 1 - Math.exp(-16 * dt);
+      this.pvx *= 1 - friction;
+      this.pvz *= 1 - friction;
+    }
+
+    // Jump input buffering + Coyote time
+    if (this.keysJustPressed.has('Space')) {
+      this.jumpBufferTimer = 0.13;
+    } else {
+      this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
+    }
+
+    if (this.grounded) {
+      this.coyoteTimer = 0.11;
+    } else {
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+    }
+
+    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0 && eco.vitals.stamina >= 8) {
+      this.pvy = 8.4;
+      this.grounded = false;
+      this.coyoteTimer = 0;
+      this.jumpBufferTimer = 0;
+      this.squashX = 0.85;
+      this.squashY = 1.18;
+      gameAudio.playFootstep(true);
+    }
+
+    this.pvy -= 23.5 * dt;
+    const prevX = this.px;
+    const prevZ = this.pz;
+    this.px += this.pvx * dt;
+    this.pz += this.pvz * dt;
+    this.py += this.pvy * dt;
+
+    const resolved = resolveWorldCollisions(this.px, this.pz, 0.58);
+    this.px = resolved.x;
+    this.pz = resolved.z;
+
+    const groundY = groundHeightAt(this.px, this.pz);
+    if (this.py <= groundY) {
+      if (!this.grounded && this.pvy < -4) {
+        this.squashX = 1.22;
+        this.squashY = 0.78;
+        gameAudio.playFootstep(false);
+      }
+      this.py = groundY;
+      this.pvy = 0;
+      this.grounded = true;
+    }
+
+    // Exponentially damp squash & stretch back to 1.0
+    const sDamp = 1 - Math.exp(-14 * dt);
+    this.squashX += (1 - this.squashX) * sDamp;
+    this.squashY += (1 - this.squashY) * sDamp;
+
+    // Sync walk/run animation strictly to real distance traveled (never skates)
+    const stepDist = Math.hypot(this.px - prevX, this.pz - prevZ);
+    if (stepDist > 0.002 && this.grounded) {
+      this.pgait += stepDist * 2.4;
+      this.stepDistAccum += stepDist;
+      if (this.stepDistAccum > (wantsSprint ? 2.6 : 2.1)) {
+        this.stepDistAccum = 0;
+        gameAudio.playFootstep(wantsSprint);
+      }
+    }
+
+    const swing = this.grounded ? Math.sin(this.pgait) * Math.min(1, stepDist / (dt * 4 + 0.001)) : 0.3;
+    this.playerRig.leftLeg.rotation.x = swing * 0.72;
+    this.playerRig.rightLeg.rotation.x = -swing * 0.72;
+    this.playerRig.leftArm.rotation.x = -swing * 0.6;
+
+    // Right arm aims weapon or swings punch
+    const equipped = eco.inventory.equippedWeapon;
+    if (this.attackSwingTimer > 0) {
+      this.playerRig.rightArm.rotation.x = -1.45 - Math.sin(this.attackSwingTimer * 20) * 0.35;
+    } else if (WEAPONS[equipped].isRanged) {
+      this.playerRig.rightArm.rotation.x = -1.15;
+    } else {
+      this.playerRig.rightArm.rotation.x = swing * 0.6;
+    }
+
+    this.playerRig.root.position.set(this.px, this.py, this.pz);
+    this.playerRig.root.rotation.y = this.pyaw;
+    this.playerRig.bodyGroup.scale.set(this.squashX, this.squashY, this.squashX);
+
+    // Hit flash feedback on protagonist
+    if (this.playerHitFlash > 0) {
+      this.playerHitFlash = Math.max(0, this.playerHitFlash - dt);
+      const em = this.playerHitFlash > 0 ? 0xef4444 : 0x000000;
+      for (const m of this.playerRig.hitFlashMaterials) {
+        m.emissive.setHex(em);
+        m.emissiveIntensity = this.playerHitFlash > 0 ? 0.9 : 0;
+      }
+    }
+
+    return { isMoving, isSprinting: wantsSprint };
+  }
+
+  private updatePlayerDriving(dt: number): void {
+    const v = this.activeVehicle!;
+    const throttle =
+      (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp') ? 1 : 0) -
+      (this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown') ? 1 : 0);
+    const steer =
+      (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft') ? 1 : 0) -
+      (this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight') ? 1 : 0);
+    const braking = this.keysHeld.has('Space');
+
+    const grip = this.blendedWeather.vehicleGripMultiplier;
+    if (braking) {
+      v.speed *= Math.max(0, 1 - 6.5 * grip * dt);
+      v.rig.taillights.emissiveIntensity = 2.4;
+    } else {
+      v.rig.taillights.emissiveIntensity = throttle < 0 ? 1.8 : 0.85;
+      if (throttle !== 0) {
+        v.speed += throttle * v.acceleration * (0.7 + 0.3 * grip) * dt;
+      } else {
+        v.speed *= Math.max(0, 1 - 1.65 * dt);
+      }
+    }
+
+    v.speed = THREE.MathUtils.clamp(v.speed, -v.topSpeed * 0.4, v.topSpeed);
+
+    if (Math.abs(v.speed) > 0.35) {
+      const dirSign = v.speed >= 0 ? 1 : -1;
+      const steerFactor = Math.min(1, Math.abs(v.speed) / 8);
+      v.yaw += steer * v.handling * grip * steerFactor * dirSign * dt;
+    }
+
+    const nextX = v.x + Math.sin(v.yaw) * v.speed * dt;
+    const nextZ = v.z + Math.cos(v.yaw) * v.speed * dt;
+    const resolved = resolveWorldCollisions(nextX, nextZ, 2.05);
+    if (resolved.collided) {
+      if (Math.abs(v.speed) > 10) {
+        gameAudio.playHit(true);
+        this.trauma = Math.min(1, this.trauma + 0.35);
+        this.emitParticles(v.x, v.y + 0.7, v.z, 12, 0xfbbf24, 6);
+      }
+      v.speed *= -0.25;
+    }
+    v.x = resolved.x;
+    v.z = resolved.z;
+    v.y = groundHeightAt(v.x, v.z) + 0.06;
+
+    // Spin wheels proportionally to speed
+    v.wheelSpin += (v.speed * dt) / 0.38;
+    for (const w of v.rig.wheels) {
+      w.rotation.x = v.wheelSpin;
+    }
+
+    v.rig.root.position.set(v.x, v.y, v.z);
+    v.rig.root.rotation.y = v.yaw;
+    // Subtle chassis body roll during cornering
+    v.rig.bodyGroup.rotation.z = THREE.MathUtils.lerp(
+      v.rig.bodyGroup.rotation.z,
+      steer * Math.min(1, Math.abs(v.speed) / 20) * 0.07,
+      1 - Math.exp(-8 * dt),
+    );
+
+    // Sync player coordinates to driven vehicle
+    this.px = v.x;
+    this.py = v.y;
+    this.pz = v.z;
+    this.pyaw = v.yaw;
+
+    // Gently follow behind vehicle direction when not dragging mouse
+    if (!this.pointerDragging && Math.abs(v.speed) > 2) {
+      const targetCamYaw = v.yaw + Math.PI;
+      let diff = targetCamYaw - this.camYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.camYaw += diff * (1 - Math.exp(-3.8 * dt));
+    }
+
+    // Vehicle-vs-vehicle bumper deflection against SF traffic & SFPD cruisers
+    for (const other of this.vehicles) {
+      if (other === v) continue;
+      const dx = v.x - other.x;
+      const dz = v.z - other.z;
+      const dist = Math.hypot(dx, dz);
+      const minSep = 3.1;
+      if (dist < minSep && dist > 0.001) {
+        const push = (minSep - dist) * 0.65;
+        const nx = dx / dist;
+        const nz = dz / dist;
+        v.x += nx * push;
+        v.z += nz * push;
+        if (Math.abs(v.speed) > 7) {
+          gameAudio.playHit(false);
+          this.trauma = Math.min(1, this.trauma + 0.22);
+          this.emitParticles((v.x + other.x) * 0.5, v.y + 0.7, (v.z + other.z) * 0.5, 8, 0xfbbf24, 5.5);
+        }
+        v.speed *= 0.45;
+        other.speed *= 0.25;
+        other.isBraking = true;
+      }
+    }
+
+    // Ramming hostile guards at speed
+    if (Math.abs(v.speed) > 10) {
+      for (const g of this.guards) {
+        if (g.state === 'ko') continue;
+        if (Math.hypot(g.x - v.x, g.z - v.z) < 2.6) {
+          g.hp = 0;
+          g.state = 'ko';
+          g.stateTimer = 14;
+          if (g.rig.telegraphRing) g.rig.telegraphRing.visible = false;
+          gameAudio.playHit(true);
+          this.hitstopTimer = 0.04;
+          this.trauma = Math.min(1, this.trauma + 0.25);
+          this.emitParticles(g.x, g.y + 1, g.z, 16, 0xef4444, 7);
+        }
+      }
+    }
+  }
+
+  private updateTrafficVehicles(dt: number): void {
+    const trafficMult = this.blendedWeather.trafficSpeedMultiplier;
+    const obstacles = this.trafficObstacles;
+    obstacles.length = 0;
+
+    // Collect dynamic road obstacles (vehicles, SFPD cruisers, and player on foot)
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const ov = this.vehicles[i];
+      obstacles.push({ id: ov.id, x: ov.x, z: ov.z, radius: 2.35 });
+    }
+    for (let i = 0; i < this.policeCruisers.length; i++) {
+      const pc = this.policeCruisers[i];
+      obstacles.push({ x: pc.x, z: pc.z, radius: 2.4 });
+    }
+    if (this.phase === 'playing' && !this.activeVehicle) {
+      obstacles.push({ x: this.px, z: this.pz, radius: 1.5, isPlayer: true });
+    }
+
+    let activeTrafficCount = 0;
+    const toRemoveIndices: number[] = [];
+
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (!v.isTraffic || v === this.activeVehicle) continue;
+      activeTrafficCount++;
+
+      const agent = {
+        id: v.id,
+        laneIndex: v.laneIndex,
+        axis: v.trafficAxis ?? 'z',
+        dir: v.trafficDir ?? 1,
+        laneCoord: v.laneCoord,
+        x: v.x,
+        z: v.z,
+        yaw: v.yaw,
+        speed: v.speed,
+        cruiseSpeed: v.cruiseSpeed,
+        isBraking: v.isBraking,
+        lastIntersectionKey: v.lastIntersectionKey,
+        turnCooldown: v.turnCooldown,
+      };
+
+      const { targetSpeed, isBraking } = computeTrafficTargetSpeed(agent, obstacles, trafficMult);
+      const stepRes = stepTrafficVehicle(agent, dt, targetSpeed, isBraking);
+
+      v.laneIndex = agent.laneIndex;
+      v.trafficAxis = agent.axis;
+      v.trafficDir = agent.dir;
+      v.laneCoord = agent.laneCoord;
+      v.x = agent.x;
+      v.z = agent.z;
+      v.yaw = agent.yaw;
+      v.speed = agent.speed;
+      v.isBraking = agent.isBraking;
+      v.lastIntersectionKey = agent.lastIntersectionKey;
+      v.turnCooldown = agent.turnCooldown;
+
+      const distFromPlayer = Math.hypot(v.x - this.px, v.z - this.pz);
+      if (stepRes.needsRespawn || (this.phase === 'playing' && distFromPlayer > TRAFFIC_CONFIG.DESPAWN_RADIUS)) {
+        toRemoveIndices.push(i);
+        continue;
+      }
+
+      v.y = groundHeightAt(v.x, v.z) + 0.06;
+      v.wheelSpin += stepRes.movedDistance / 0.38;
+      for (const w of v.rig.wheels) w.rotation.x = v.wheelSpin;
+      if (v.rig.lidarSpinner) {
+        v.rig.lidarSpinner.rotation.y += dt * 4.5;
+      }
+      v.rig.taillights.emissiveIntensity = v.isBraking ? 2.4 : 0.75;
+      v.rig.root.position.set(v.x, v.y, v.z);
+      v.rig.root.rotation.y = v.yaw;
+    }
+
+    // Recycle out-of-bounds / distant traffic vehicles cleanly
+    for (let j = toRemoveIndices.length - 1; j >= 0; j--) {
+      const idx = toRemoveIndices[j];
+      this.disposeVehicleRig(this.vehicles[idx].rig);
+      this.vehicles.splice(idx, 1);
+      activeTrafficCount--;
+    }
+
+    // Dynamically replenish procedural traffic on SF main roads (throttled to keep frame times flat)
+    if (this.trafficSpawnCooldown > 0) {
+      this.trafficSpawnCooldown = Math.max(0, this.trafficSpawnCooldown - dt);
+    }
+    if (activeTrafficCount < TRAFFIC_CONFIG.TARGET_TRAFFIC_COUNT && this.trafficSpawnCooldown <= 0) {
+      const occupied: Array<{ x: number; z: number }> = [];
+      for (const ov of this.vehicles) occupied.push({ x: ov.x, z: ov.z });
+      for (const pc of this.policeCruisers) occupied.push({ x: pc.x, z: pc.z });
+      const placement = pickProceduralTrafficSpawn(this.px, this.pz, occupied);
+      if (placement) {
+        this.spawnProceduralTrafficVehicle(placement);
+      }
+      this.trafficSpawnCooldown = 0.45;
+    }
+  }
+
+  private updatePedestrians(dt: number): void {
+    const pedSpeedMult = this.blendedWeather.pedSpeedMultiplier;
+    const useUmbrella = this.blendedWeather.rainIntensity > 0.25;
+    for (const p of this.pedestrians) {
+      if (p.hitFlashTimer > 0) {
+        p.hitFlashTimer = Math.max(0, p.hitFlashTimer - dt);
+        const flashOn = p.hitFlashTimer > 0;
+        for (const m of p.rig.hitFlashMaterials) {
+          m.emissive.setHex(flashOn ? 0xffffff : 0x000000);
+          m.emissiveIntensity = flashOn ? 0.95 : 0;
+        }
+      }
+
+      const physStep = stepCombatPhysics(
+        p.physics,
+        p.x,
+        p.z,
+        dt,
+        false,
+        'civilian',
+        (nx, nz) => resolveWorldCollisions(nx, nz, 0.55),
+      );
+      p.x = physStep.x;
+      p.z = physStep.z;
+
+      if (p.fleeTimer > 0) {
+        p.fleeTimer = Math.max(0, p.fleeTimer - dt);
+      }
+
+      if (!physStep.isImmobile) {
+        const fleeMult = p.fleeTimer > 0 ? 1.85 : 1.0;
+        const move = p.speed * pedSpeedMult * fleeMult * dt;
+        if (p.axis === 'z') {
+          p.z += p.dir * move;
+          if (p.z > 76 || p.z < -68) {
+            p.dir = (p.dir * -1) as 1 | -1;
+          }
+          p.yaw = p.dir > 0 ? 0 : Math.PI;
+        } else {
+          p.x += p.dir * move;
+          if (p.x > 55 || p.x < -68) {
+            p.dir = (p.dir * -1) as 1 | -1;
+          }
+          p.yaw = p.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+        }
+        p.gait += move * 2.4;
+      }
+
+      const y = groundHeightAt(p.x, p.z);
+      const downDrop = -0.34 * Math.min(1, Math.abs(p.physics.bodyPitch) / 1.35);
+      p.umbrella.visible = useUmbrella && !physStep.isImmobile;
+
+      if (physStep.isImmobile) {
+        this.applyCombatLimbPose(p.rig, p.physics, true);
+      } else {
+        const sw = Math.sin(p.gait) * 0.58;
+        p.rig.leftLeg.rotation.x = sw;
+        p.rig.rightLeg.rotation.x = -sw;
+        p.rig.leftArm.rotation.x = useUmbrella ? -1.25 : -sw * 0.7;
+        p.rig.rightArm.rotation.x = sw * 0.7;
+      }
+      p.rig.bodyGroup.rotation.x = physStep.isImmobile || p.physics.posture === 'staggered'
+        ? p.physics.bodyPitch
+        : useUmbrella
+          ? 0.1
+          : p.physics.bodyPitch;
+      p.rig.bodyGroup.rotation.z = p.physics.bodyRoll;
+      p.rig.root.position.set(p.x, y + p.physics.airY + downDrop, p.z);
+      p.rig.root.rotation.y = p.yaw;
+    }
+  }
+
+  private updateGuards(dt: number): void {
+    const economy = this.callbacks.getEconomy();
+    let activeAttackers = 0;
+    for (const g of this.guards) {
+      if (g.state === 'windup' || g.state === 'attack') activeAttackers++;
+    }
+    this.attackTokenCount = activeAttackers;
+
+    for (const g of this.guards) {
+      // Hit flash decay
+      if (g.hitFlashTimer > 0) {
+        g.hitFlashTimer = Math.max(0, g.hitFlashTimer - dt);
+        const flashOn = g.hitFlashTimer > 0;
+        for (const m of g.rig.hitFlashMaterials) {
+          m.emissive.setHex(flashOn ? 0xffffff : 0x000000);
+          m.emissiveIntensity = flashOn ? 0.95 : 0;
+        }
+      }
+
+      const isKo = g.state === 'ko';
+      const physStep = stepCombatPhysics(
+        g.physics,
+        g.x,
+        g.z,
+        dt,
+        isKo,
+        g.archetype,
+        (nx, nz) => resolveWorldCollisions(nx, nz, 0.6),
+      );
+      g.x = physStep.x;
+      g.z = physStep.z;
+      g.vx = g.physics.vx;
+      g.vz = g.physics.vz;
+
+      if (isKo) {
+        g.y = groundHeightAt(g.x, g.z);
+        const downDrop = -0.34 * Math.min(1, Math.abs(g.physics.bodyPitch) / 1.35);
+        g.rig.bodyGroup.rotation.x = g.physics.bodyPitch;
+        g.rig.bodyGroup.rotation.z = g.physics.bodyRoll;
+        this.applyCombatLimbPose(g.rig, g.physics, true);
+        g.rig.root.position.set(g.x, g.y + g.physics.airY + downDrop, g.z);
+        g.rig.root.rotation.y = g.yaw;
+
+        g.stateTimer -= dt;
+        if (g.stateTimer <= 0) {
+          // Respawn back at campus post
+          g.hp = g.maxHp;
+          g.x = g.homeX;
+          g.z = g.homeZ;
+          g.y = groundHeightAt(g.x, g.z);
+          g.alerted = false;
+          g.state = 'patrol';
+          resetCombatPhysicsState(g.physics);
+          g.rig.bodyGroup.rotation.set(0, 0, 0);
+          g.rig.root.position.set(g.x, g.y, g.z);
+        }
+        continue;
+      }
+
+      if (physStep.isImmobile) {
+        g.y = groundHeightAt(g.x, g.z);
+        const downDrop = -0.34 * Math.min(1, Math.abs(g.physics.bodyPitch) / 1.35);
+        g.rig.bodyGroup.rotation.x = g.physics.bodyPitch;
+        g.rig.bodyGroup.rotation.z = g.physics.bodyRoll;
+        this.applyCombatLimbPose(g.rig, g.physics, true);
+        g.rig.root.position.set(g.x, g.y + g.physics.airY + downDrop, g.z);
+        g.rig.root.rotation.y = g.yaw;
+        if (g.rig.telegraphRing) g.rig.telegraphRing.visible = false;
+        continue;
+      }
+
+      if (g.stunTimer > 0) {
+        g.stunTimer = Math.max(0, g.stunTimer - dt);
+        g.y = groundHeightAt(g.x, g.z);
+        g.rig.bodyGroup.rotation.x = g.physics.bodyPitch;
+        g.rig.bodyGroup.rotation.z = g.physics.bodyRoll + Math.sin(this.elapsed * 32) * 0.12;
+        g.rig.root.position.set(g.x, g.y + g.physics.airY, g.z);
+        continue;
+      }
+      g.rig.bodyGroup.rotation.x = g.physics.bodyPitch;
+      g.rig.bodyGroup.rotation.z = g.physics.bodyRoll;
+
+      const dx = this.px - g.x;
+      const dz = this.pz - g.z;
+      const distToPlayer = Math.hypot(dx, dz);
+
+      const visionMult = this.blendedWeather.guardVisionMultiplier;
+      const guardSpeedMult = this.blendedWeather.guardSpeedMultiplier;
+      const newsSuspicion = computeCityNewsImpact(economy.newsFeed).guardSuspicionMultiplier;
+      const alertRange = 26 * visionMult * newsSuspicion;
+      const disengageRange = 36 * visionMult * newsSuspicion;
+
+      // Alert if player has high Wanted level and enters weather-adjusted visibility range
+      if (economy.wantedLevel >= 1 && distToPlayer < alertRange) {
+        g.alerted = true;
+      } else if (economy.wantedLevel === 0 && distToPlayer > disengageRange) {
+        g.alerted = false;
+        g.state = 'patrol';
+      }
+
+      if (!g.alerted) {
+        // Calm campus patrol loop (slightly slower patrol in fog/rain)
+        const patrolX = g.homeX + Math.sin(this.elapsed * 0.65 + g.homeZ) * 4.5;
+        const pdx = patrolX - g.x;
+        const step = Math.sign(pdx) * Math.min(Math.abs(pdx), 1.8 * guardSpeedMult * dt);
+        g.x += step;
+        g.yaw = pdx >= 0 ? Math.PI / 2 : -Math.PI / 2;
+        g.gaitPhase += Math.abs(step) * 2.5;
+        if (g.rig.telegraphRing) g.rig.telegraphRing.visible = false;
+      } else {
+        // 3 Distinct Archetype Policies
+        g.yaw = Math.atan2(dx, dz);
+
+        if (g.state === 'patrol' || g.state === 'chase') {
+          if (g.rig.telegraphRing) g.rig.telegraphRing.visible = false;
+
+          if (g.archetype === 'enforcer') {
+            // Policy 1: Direct fast melee/taser chaser
+            if (distToPlayer > 3.2) {
+              const mv = g.speed * guardSpeedMult * dt;
+              g.x += (dx / distToPlayer) * mv;
+              g.z += (dz / distToPlayer) * mv;
+              g.gaitPhase += mv * 2.5;
+            } else if (this.attackTokenCount < 3) {
+              g.state = 'windup';
+              g.stateTimer = 0.45;
+              this.attackTokenCount++;
+              gameAudio.playTelegraph();
+            }
+          } else if (g.archetype === 'marksman') {
+            // Policy 2: Mid-range kiter/strafer (maintains weather-adjusted spacing)
+            const idealMin = 10 * visionMult + 2;
+            const idealMax = 18 * visionMult + 3;
+            let moveX = 0;
+            let moveZ = 0;
+            if (distToPlayer > idealMax) {
+              moveX = dx / distToPlayer;
+              moveZ = dz / distToPlayer;
+            } else if (distToPlayer < idealMin) {
+              moveX = -dx / distToPlayer;
+              moveZ = -dz / distToPlayer;
+            }
+            // Perpendicular tactical strafe
+            moveX += (-dz / Math.max(1, distToPlayer)) * g.strafeSign * 0.65;
+            moveZ += (dx / Math.max(1, distToPlayer)) * g.strafeSign * 0.65;
+            const mLen = Math.hypot(moveX, moveZ) || 1;
+            const mv = g.speed * 0.85 * guardSpeedMult * dt;
+            g.x += (moveX / mLen) * mv;
+            g.z += (moveZ / mLen) * mv;
+            g.gaitPhase += mv * 2.3;
+
+            g.stateTimer -= dt;
+            if (distToPlayer < Math.max(14, 26 * visionMult) && g.stateTimer <= 0 && this.attackTokenCount < 3) {
+              g.state = 'windup';
+              g.stateTimer = 0.58;
+              this.attackTokenCount++;
+              gameAudio.playTelegraph();
+            }
+          } else {
+            // Policy 3: Juggernaut line-of-sight heavy charger
+            if (distToPlayer > 14 * visionMult) {
+              const mv = g.speed * guardSpeedMult * dt;
+              g.x += (dx / distToPlayer) * mv;
+              g.z += (dz / distToPlayer) * mv;
+              g.gaitPhase += mv * 2.1;
+            } else if (this.attackTokenCount < 3) {
+              g.state = 'windup';
+              g.stateTimer = 0.68;
+              g.chargeDirX = dx / Math.max(0.1, distToPlayer);
+              g.chargeDirZ = dz / Math.max(0.1, distToPlayer);
+              this.attackTokenCount++;
+              gameAudio.playTelegraph();
+            }
+          }
+        } else if (g.state === 'windup') {
+          // Visible ground ring windup telegraph
+          if (g.rig.telegraphRing) {
+            g.rig.telegraphRing.visible = true;
+            const pulse = 1 + Math.sin(this.elapsed * 26) * 0.2;
+            g.rig.telegraphRing.scale.set(pulse, pulse, 1);
+          }
+          g.stateTimer -= dt;
+          if (g.stateTimer <= 0) {
+            g.state = 'attack';
+            g.stateTimer = g.archetype === 'juggernaut' ? 0.55 : 0.16;
+
+            if (g.archetype === 'marksman') {
+              // Fire visible ranged bolt toward player
+              const start = new THREE.Vector3(g.x, g.y + 1.35, g.z);
+              const end = new THREE.Vector3(this.px, this.py + 1.15, this.pz);
+              this.spawnTracer(start, end, 0x38bdf8);
+              gameAudio.playWeaponFire('pistol');
+              if (distToPlayer < 25) {
+                this.damagePlayer(14);
+              }
+            } else if (g.archetype === 'enforcer') {
+              gameAudio.playWeaponFire('taser');
+              if (distToPlayer < 4.1) {
+                this.damagePlayer(16);
+              }
+            }
+          }
+        } else if (g.state === 'attack') {
+          if (g.archetype === 'juggernaut') {
+            // High-speed bull rush along locked charge vector
+            const rush = 15.5 * dt;
+            g.x += g.chargeDirX * rush;
+            g.z += g.chargeDirZ * rush;
+            g.gaitPhase += rush * 2.6;
+            if (distToPlayer < 2.2) {
+              this.damagePlayer(24);
+              g.state = 'recover';
+              g.stateTimer = 1.25;
+            }
+          }
+          g.stateTimer -= dt;
+          if (g.stateTimer <= 0) {
+            g.state = 'recover';
+            g.stateTimer = g.archetype === 'marksman' ? 1.65 : 1.05;
+            if (g.rig.telegraphRing) g.rig.telegraphRing.visible = false;
+          }
+        } else if (g.state === 'recover') {
+          if (g.rig.telegraphRing) g.rig.telegraphRing.visible = false;
+          g.stateTimer -= dt;
+          if (g.stateTimer <= 0) {
+            g.state = 'chase';
+            g.stateTimer = 1.1;
+          }
+        }
+      }
+
+      const resolved = resolveWorldCollisions(g.x, g.z, 0.6);
+      g.x = resolved.x;
+      g.z = resolved.z;
+      g.y = groundHeightAt(g.x, g.z);
+
+      const sw = Math.sin(g.gaitPhase) * 0.62;
+      g.rig.leftLeg.rotation.x = sw;
+      g.rig.rightLeg.rotation.x = -sw;
+      g.rig.leftArm.rotation.x = -sw * 0.6;
+      g.rig.rightArm.rotation.x = g.alerted ? -1.15 : sw * 0.6;
+      g.rig.root.position.set(g.x, g.y + g.physics.airY, g.z);
+      g.rig.root.rotation.y = g.yaw;
+    }
+  }
+
+  private findPoliceDispatchPoint(slotIndex: number): { x: number; z: number } {
+    const intersections: [number, number][] = [
+      [18, -26],
+      [18, 10],
+      [18, 46],
+      [-18, -26],
+      [-18, 10],
+      [-18, 46],
+      [54, -26],
+      [54, 10],
+      [54, 46],
+      [-54, 10],
+      [-54, 46],
+    ];
+    // Pick a street intersection ~22-46m from player so patrols visibly converge without popping on top of player
+    let best = intersections[slotIndex % intersections.length];
+    let bestScore = Infinity;
+    for (let i = 0; i < intersections.length; i++) {
+      const [ix, iz] = intersections[(i + slotIndex) % intersections.length];
+      const d = Math.hypot(ix - this.px, iz - this.pz);
+      if (d < 18) continue;
+      const score = Math.abs(d - 30);
+      if (score < bestScore) {
+        bestScore = score;
+        best = [ix, iz];
+      }
+    }
+    const safe = resolveWorldCollisions(best[0], best[1], 0.8);
+    return { x: safe.x, z: safe.z };
+  }
+
+  private updatePolicePatrols(dt: number): void {
+    const economy = this.callbacks.getEconomy();
+    const wantedLevel = economy.wantedLevel;
+    const tier = getWantedTier(wantedLevel);
+    const visionMult = this.blendedWeather.guardVisionMultiplier;
+    const speedWeatherMult = this.blendedWeather.guardSpeedMultiplier;
+    const trafficWeatherMult = this.blendedWeather.trafficSpeedMultiplier;
+
+    this.policeSirenCooldown = Math.max(0, this.policeSirenCooldown - dt);
+
+    // 1. Dispatch or stand down pooled SFPD foot officers according to current Wanted Level
+    if (wantedLevel === 0) {
+      for (const p of this.policeOfficers) {
+        if (p.active) {
+          p.active = false;
+          p.rig.root.visible = false;
+          if (p.rig.telegraphRing) p.rig.telegraphRing.visible = false;
+        }
+      }
+    } else {
+      let activeCount = 0;
+      for (const p of this.policeOfficers) {
+        if (p.active && p.state !== 'ko') activeCount++;
+      }
+
+      if (activeCount < tier.targetOfficers) {
+        for (let i = 0; i < this.policeOfficers.length && activeCount < tier.targetOfficers; i++) {
+          const p = this.policeOfficers[i];
+          if (p.active) continue;
+          // Hold heavy tactical units for Wanted Level 3+
+          if (p.heavySwat && wantedLevel < 3) continue;
+          const pt = this.findPoliceDispatchPoint(i);
+          p.active = true;
+          p.hp = p.maxHp;
+          p.x = pt.x + (i % 2 === 0 ? -1.4 : 1.4);
+          p.z = pt.z;
+          p.y = groundHeightAt(p.x, p.z);
+          p.vx = 0;
+          p.vz = 0;
+          p.state = 'chase';
+          p.stateTimer = 0.8;
+          p.stunTimer = 0;
+          p.hitFlashTimer = 0;
+          resetCombatPhysicsState(p.physics);
+          p.rig.bodyGroup.rotation.set(0, 0, 0);
+          p.rig.root.position.set(p.x, p.y, p.z);
+          p.rig.root.visible = true;
+          p.rig.weaponMeshes.pistol.visible = !tier.heavyWeapon && !p.heavySwat;
+          p.rig.weaponMeshes.carbine.visible = tier.heavyWeapon || p.heavySwat;
+          activeCount++;
+        }
+      }
+    }
+
+    // 2. Update active SFPD Officers pursuit AI
+    for (let i = 0; i < this.policeOfficers.length; i++) {
+      const p = this.policeOfficers[i];
+      if (!p.active) continue;
+
+      if (p.hitFlashTimer > 0) {
+        p.hitFlashTimer = Math.max(0, p.hitFlashTimer - dt);
+        const flashOn = p.hitFlashTimer > 0;
+        for (const m of p.rig.hitFlashMaterials) {
+          m.emissive.setHex(flashOn ? 0xffffff : 0x000000);
+          m.emissiveIntensity = flashOn ? 0.95 : 0;
+        }
+      }
+
+      const isKo = p.state === 'ko';
+      const physStep = stepCombatPhysics(
+        p.physics,
+        p.x,
+        p.z,
+        dt,
+        isKo,
+        p.heavySwat ? 'heavy_swat' : 'police',
+        (nx, nz) => resolveWorldCollisions(nx, nz, 0.6),
+      );
+      p.x = physStep.x;
+      p.z = physStep.z;
+      p.vx = p.physics.vx;
+      p.vz = p.physics.vz;
+
+      if (isKo) {
+        p.y = groundHeightAt(p.x, p.z);
+        const downDrop = -0.34 * Math.min(1, Math.abs(p.physics.bodyPitch) / 1.35);
+        p.rig.bodyGroup.rotation.x = p.physics.bodyPitch;
+        p.rig.bodyGroup.rotation.z = p.physics.bodyRoll;
+        this.applyCombatLimbPose(p.rig, p.physics, true);
+        p.rig.root.position.set(p.x, p.y + p.physics.airY + downDrop, p.z);
+        p.rig.root.rotation.y = p.yaw;
+
+        p.stateTimer -= dt;
+        if (p.stateTimer <= 0) {
+          p.active = false;
+          p.rig.root.visible = false;
+          resetCombatPhysicsState(p.physics);
+          p.rig.bodyGroup.rotation.set(0, 0, 0);
+        }
+        continue;
+      }
+
+      if (physStep.isImmobile) {
+        p.y = groundHeightAt(p.x, p.z);
+        const downDrop = -0.34 * Math.min(1, Math.abs(p.physics.bodyPitch) / 1.35);
+        p.rig.bodyGroup.rotation.x = p.physics.bodyPitch;
+        p.rig.bodyGroup.rotation.z = p.physics.bodyRoll;
+        this.applyCombatLimbPose(p.rig, p.physics, true);
+        p.rig.root.position.set(p.x, p.y + p.physics.airY + downDrop, p.z);
+        p.rig.root.rotation.y = p.yaw;
+        if (p.rig.telegraphRing) p.rig.telegraphRing.visible = false;
+        continue;
+      }
+
+      if (p.stunTimer > 0) {
+        p.stunTimer = Math.max(0, p.stunTimer - dt);
+        p.y = groundHeightAt(p.x, p.z);
+        p.rig.bodyGroup.rotation.x = p.physics.bodyPitch;
+        p.rig.bodyGroup.rotation.z = p.physics.bodyRoll + Math.sin(this.elapsed * 32) * 0.12;
+        p.rig.root.position.set(p.x, p.y + p.physics.airY, p.z);
+        continue;
+      }
+      p.rig.bodyGroup.rotation.x = p.physics.bodyPitch;
+      p.rig.bodyGroup.rotation.z = p.physics.bodyRoll;
+
+      const dx = this.px - p.x;
+      const dz = this.pz - p.z;
+      const dist = Math.hypot(dx, dz) || 0.01;
+      p.yaw = Math.atan2(dx, dz);
+
+      const effectiveSpeed = p.baseSpeed * tier.chaseSpeedMult * speedWeatherMult;
+      const fireRange = Math.max(15, 25 * visionMult);
+
+      if (p.state === 'chase') {
+        if (p.rig.telegraphRing) p.rig.telegraphRing.visible = false;
+        let moveX = 0;
+        let moveZ = 0;
+        if (dist > 13.5) {
+          moveX = dx / dist;
+          moveZ = dz / dist;
+        } else if (dist < 7.5) {
+          moveX = -dx / dist;
+          moveZ = -dz / dist;
+        }
+        // Tactical flanking offset so officers fan out instead of stacking single-file
+        moveX += (-dz / dist) * p.strafeSign * 0.48;
+        moveZ += (dx / dist) * p.strafeSign * 0.48;
+        const mLen = Math.hypot(moveX, moveZ) || 1;
+        const mv = effectiveSpeed * dt;
+        p.x += (moveX / mLen) * mv;
+        p.z += (moveZ / mLen) * mv;
+        p.gaitPhase += mv * 2.5;
+
+        p.stateTimer -= dt;
+        if (dist < fireRange && p.stateTimer <= 0 && this.attackTokenCount < 3) {
+          p.state = 'windup';
+          p.stateTimer = 0.56;
+          this.attackTokenCount++;
+          gameAudio.playTelegraph();
+        }
+      } else if (p.state === 'windup') {
+        if (p.rig.telegraphRing) {
+          p.rig.telegraphRing.visible = true;
+          const pulse = 1 + Math.sin(this.elapsed * 28) * 0.22;
+          p.rig.telegraphRing.scale.set(pulse, pulse, 1);
+        }
+        p.stateTimer -= dt;
+        if (p.stateTimer <= 0) {
+          p.state = 'attack';
+          p.stateTimer = 0.16;
+          const start = new THREE.Vector3(p.x, p.y + 1.35, p.z);
+          const end = new THREE.Vector3(this.px, this.py + 1.15, this.pz);
+          this.spawnTracer(start, end, 0x60a5fa);
+          gameAudio.playWeaponFire(tier.heavyWeapon || p.heavySwat ? 'carbine' : 'pistol');
+          if (dist < fireRange + 2) {
+            this.damagePlayer(tier.attackDamage);
+          }
+        }
+      } else if (p.state === 'attack') {
+        p.stateTimer -= dt;
+        if (p.stateTimer <= 0) {
+          p.state = 'recover';
+          p.stateTimer = Math.max(0.95, 1.7 - wantedLevel * 0.12);
+          if (p.rig.telegraphRing) p.rig.telegraphRing.visible = false;
+        }
+      } else if (p.state === 'recover') {
+        if (p.rig.telegraphRing) p.rig.telegraphRing.visible = false;
+        p.stateTimer -= dt;
+        if (p.stateTimer <= 0) {
+          p.state = 'chase';
+          p.stateTimer = 1.0;
+        }
+      }
+
+      const resolved = resolveWorldCollisions(p.x, p.z, 0.6);
+      p.x = resolved.x;
+      p.z = resolved.z;
+      p.y = groundHeightAt(p.x, p.z);
+
+      const sw = Math.sin(p.gaitPhase) * 0.62;
+      p.rig.leftLeg.rotation.x = sw;
+      p.rig.rightLeg.rotation.x = -sw;
+      p.rig.leftArm.rotation.x = -sw * 0.6;
+      p.rig.rightArm.rotation.x = -1.15;
+      p.rig.root.position.set(p.x, p.y + p.physics.airY, p.z);
+      p.rig.root.rotation.y = p.yaw;
+    }
+
+    // 3. Update SFPD Patrol Cruisers (routine city patrol at Wanted 0, flashing pursuit at Wanted 1+)
+    const flashPhase = Math.floor(this.elapsed * 7.5) % 2 === 0;
+    for (let i = 0; i < this.policeCruisers.length; i++) {
+      const c = this.policeCruisers[i];
+      const shouldPursue = wantedLevel > 0 && i < tier.targetCruisers;
+      c.pursuing = shouldPursue;
+
+      if (c.rig.sirenRed && c.rig.sirenBlue) {
+        if (shouldPursue) {
+          c.rig.sirenRed.emissiveIntensity = flashPhase ? 2.8 : 0.15;
+          c.rig.sirenBlue.emissiveIntensity = flashPhase ? 0.15 : 2.8;
+        } else {
+          c.rig.sirenRed.emissiveIntensity = 0.15;
+          c.rig.sirenBlue.emissiveIntensity = 0.15;
+        }
+      }
+
+      if (!shouldPursue) {
+        // Calm San Francisco corridor patrol
+        const cruiseSpeed = 8.8 * trafficWeatherMult;
+        if (c.patrolAxis === 'z') {
+          c.z += c.patrolDir * cruiseSpeed * dt;
+          if (c.z > 76) c.patrolDir = -1;
+          if (c.z < -62) c.patrolDir = 1;
+          c.yaw = c.patrolDir > 0 ? 0 : Math.PI;
+        } else {
+          c.x += c.patrolDir * cruiseSpeed * dt;
+          if (c.x > 54) c.patrolDir = -1;
+          if (c.x < -64) c.patrolDir = 1;
+          c.yaw = c.patrolDir > 0 ? Math.PI / 2 : -Math.PI / 2;
+        }
+        c.speed = cruiseSpeed;
+      } else {
+        // Active SFPD pursuit intercept steering
+        const dx = this.px - c.x;
+        const dz = this.pz - c.z;
+        const dist = Math.hypot(dx, dz) || 0.01;
+        const desiredYaw = Math.atan2(dx, dz);
+        let angleDiff = desiredYaw - c.yaw;
+        while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+        while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+        c.yaw += Math.max(-2.6 * dt, Math.min(2.6 * dt, angleDiff));
+
+        const targetSpeed = dist > 14 ? 14.5 * tier.chaseSpeedMult * trafficWeatherMult : dist > 10 ? 5.5 : 0;
+        c.speed = THREE.MathUtils.lerp(c.speed, targetSpeed, 1 - Math.exp(-3.5 * dt));
+
+        const nextX = c.x + Math.sin(c.yaw) * c.speed * dt;
+        const nextZ = c.z + Math.cos(c.yaw) * c.speed * dt;
+        const col = resolveWorldCollisions(nextX, nextZ, 2.2);
+        c.x = col.x;
+        c.z = col.z;
+        if (col.collided) {
+          c.speed *= 0.35;
+          c.yaw += 0.9 * dt;
+        }
+
+        if (dist < 32 && this.policeSirenCooldown <= 0) {
+          gameAudio.playPoliceSirenPulse();
+          this.policeSirenCooldown = 5.5;
+        }
+      }
+
+      c.y = groundHeightAt(c.x, c.z);
+      c.wheelSpin += c.speed * dt * 2.2;
+      for (const w of c.rig.wheels) w.rotation.x = c.wheelSpin;
+      c.rig.root.position.set(c.x, c.y, c.z);
+      c.rig.root.rotation.y = c.yaw;
+    }
+  }
+
+  private damagePlayer(amount: number): void {
+    // Vehicle chassis mitigates half damage while driving
+    const finalDmg = this.activeVehicle ? amount * 0.45 : amount;
+    this.playerHitFlash = 0.14;
+    this.trauma = Math.min(1, this.trauma + 0.42);
+    gameAudio.playHit(true);
+    this.emitParticles(this.px, this.py + 1.2, this.pz, 10, 0xef4444, 5.5);
+
+    let defeated = false;
+    this.callbacks.updateEconomy((prev) => {
+      const nextVitals = applyDamage(prev.vitals, finalDmg);
+      if (nextVitals.hp <= 0) defeated = true;
+      return {
+        ...prev,
+        vitals: nextVitals,
+      };
+    });
+
+    if (defeated) {
+      this.callbacks.onPlayerDefeated();
+    }
+  }
+
+  private updateParticlesAndTracers(dt: number): void {
+    let anyChanged = false;
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const p = this.particles[i];
+      if (!p.active) continue;
+      anyChanged = true;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.active = false;
+        _mat4.makeScale(0, 0, 0);
+        this.particleMesh.setMatrixAt(i, _mat4);
+        continue;
+      }
+      p.vy -= 14 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      const ratio = p.life / p.maxLife;
+      const s = p.size * ratio;
+      _quat.identity();
+      _scale.set(s, s, s);
+      _mat4.compose(_v1.set(p.x, p.y, p.z), _quat, _scale);
+      this.particleMesh.setMatrixAt(i, _mat4);
+      this.particleMesh.setColorAt(i, _color.setHex(p.color));
+    }
+    if (anyChanged) {
+      this.particleMesh.instanceMatrix.needsUpdate = true;
+      if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
+    }
+
+    for (let i = this.tracers.length - 1; i >= 0; i--) {
+      const t = this.tracers[i];
+      t.life -= dt;
+      if (t.life <= 0) {
+        this.scene.remove(t.mesh);
+        t.mesh.geometry.dispose();
+        (t.mesh.material as THREE.Material).dispose();
+        this.tracers.splice(i, 1);
+      }
+    }
+  }
+
+  private updateCamera(dt: number): void {
+    const inCar = this.activeVehicle !== null;
+    const dist = inCar ? 9.4 : 5.6;
+    const height = inCar ? 2.15 : 1.15;
+    const shoulder = inCar ? 0 : 0.78;
+
+    const anchorX = this.px;
+    const anchorY = this.py + (inCar ? 1.3 : 1.52);
+    const anchorZ = this.pz;
+
+    // Over-the-shoulder GTA chase camera behind player (camYaw=0 -> camera at +Z looking -Z north)
+    const sinY = Math.sin(this.camYaw);
+    const cosY = Math.cos(this.camYaw);
+    const rightX = cosY * shoulder;
+    const rightZ = -sinY * shoulder;
+
+    const desiredX = anchorX + sinY * dist * Math.cos(this.camPitch) + rightX;
+    const desiredY = anchorY + height + Math.sin(this.camPitch) * dist * 0.6;
+    const desiredZ = anchorZ + cosY * dist * Math.cos(this.camPitch) + rightZ;
+
+    // Pull camera forward if a building stands between anchor and desired offset
+    _v1.set(anchorX, anchorY, anchorZ);
+    _v2.set(desiredX - anchorX, desiredY - anchorY, desiredZ - anchorZ);
+    const desiredDist = _v2.length();
+    _v2.normalize();
+
+    let finalDist = desiredDist;
+    this.raycaster.set(_v1, _v2);
+    this.raycaster.far = desiredDist;
+    const hits = this.raycaster.intersectObjects(this.buildingMeshes, true);
+    if (hits.length > 0 && hits[0].distance < desiredDist) {
+      finalDist = Math.max(2.0, hits[0].distance - 0.65);
+    }
+
+    const clampedX = anchorX + _v2.x * finalDist;
+    const clampedY = Math.max(groundHeightAt(clampedX, anchorZ + _v2.z * finalDist) + 0.9, anchorY + _v2.y * finalDist);
+    const clampedZ = anchorZ + _v2.z * finalDist;
+
+    // Aim horizon look point ahead of protagonist so skyscrapers & Golden Gate fill the sky
+    const lookAhead = inCar ? 18 : 14;
+    const targetLookX = anchorX - sinY * lookAhead + rightX * 0.5;
+    const targetLookY = anchorY + (inCar ? 1.35 : 0.95) - Math.sin(this.camPitch) * 2.2;
+    const targetLookZ = anchorZ - cosY * lookAhead + rightZ * 0.5;
+
+    const damp = 1 - Math.exp(-10 * dt);
+    this.camPos.lerp(_v3.set(clampedX, clampedY, clampedZ), damp);
+    this.camLook.lerp(_v1.set(targetLookX, targetLookY, targetLookZ), damp);
+
+    // Subtle speed FOV widening
+    const speedRatio = inCar
+      ? Math.min(1, Math.abs(this.activeVehicle!.speed) / 36)
+      : this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight')
+        ? 0.35
+        : 0;
+    const targetFov = 60 + speedRatio * 10;
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-6 * dt));
+      this.camera.updateProjectionMatrix();
+    }
+
+    // Decaying trauma^2 camera shake
+    const shake = this.trauma * this.trauma * 0.45;
+    const sx = (Math.random() * 2 - 1) * shake;
+    const sy = (Math.random() * 2 - 1) * shake;
+
+    this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
+    this.camera.lookAt(this.camLook.x, this.camLook.y, this.camLook.z);
+  }
+
+  private emitHudSnapshot(prompt: InteractPrompt | null, isSprinting: boolean): void {
+    const economy = this.callbacks.getEconomy();
+    const actors: MinimapActor[] = [];
+
+    for (const c of Object.values(TECH_COMPANIES)) {
+      actors.push({ x: c.x, z: c.z, kind: 'campus', color: c.color });
+    }
+    for (const p of economy.properties) {
+      actors.push({
+        x: p.x,
+        z: p.z,
+        kind: 'property',
+        color: p.owned ? '#10b981' : '#94a3b8',
+      });
+    }
+    for (const v of this.vehicles) {
+      if (v === this.activeVehicle) continue;
+      if (!v.isPlayerOwned && Math.hypot(v.x - this.px, v.z - this.pz) > 95) continue;
+      actors.push({
+        x: v.x,
+        z: v.z,
+        kind: 'car',
+        color: v.isPlayerOwned ? '#38bdf8' : '#94a3b8',
+      });
+    }
+    for (const g of this.guards) {
+      if (g.state === 'ko') continue;
+      actors.push({
+        x: g.x,
+        z: g.z,
+        kind: 'guard',
+        color: g.alerted ? '#ef4444' : '#f59e0b',
+        alerted: g.alerted,
+      });
+    }
+    let activePoliceCount = 0;
+    for (const p of this.policeOfficers) {
+      if (!p.active || p.state === 'ko') continue;
+      activePoliceCount++;
+      actors.push({
+        x: p.x,
+        z: p.z,
+        kind: 'police',
+        color: '#3b82f6',
+        alerted: true,
+      });
+    }
+    for (const c of this.policeCruisers) {
+      if (c.pursuing) activePoliceCount++;
+      actors.push({
+        x: c.x,
+        z: c.z,
+        kind: 'police',
+        color: '#3b82f6',
+        alerted: c.pursuing,
+      });
+    }
+    const tracked = economy.dailyMissions.find(
+      (m) => m.id === economy.trackedMissionId && m.status === 'active' && m.targetX !== undefined && m.targetZ !== undefined,
+    );
+    if (tracked && tracked.targetX !== undefined && tracked.targetZ !== undefined) {
+      actors.push({
+        x: tracked.targetX,
+        z: tracked.targetZ,
+        kind: 'mission',
+        color: '#facc15',
+      });
+    }
+
+    let knockedDownCount = 0;
+    for (const g of this.guards) {
+      if (g.state === 'ko' || g.physics.posture === 'knocked_down') knockedDownCount++;
+    }
+    for (const p of this.policeOfficers) {
+      if (p.active && (p.state === 'ko' || p.physics.posture === 'knocked_down')) knockedDownCount++;
+    }
+    for (const ped of this.pedestrians) {
+      if (ped.physics.posture === 'knocked_down') knockedDownCount++;
+    }
+    this.container.dataset.knockedDownCount = String(knockedDownCount);
+
+    this.callbacks.onHudUpdate({
+      playerX: this.px,
+      playerZ: this.pz,
+      playerYaw: this.camYaw,
+      district: getDistrictName(this.px, this.pz),
+      weather: this.weatherState,
+      inVehicle: this.activeVehicle !== null,
+      vehicleName: this.activeVehicle?.name ?? '',
+      speedMph: this.activeVehicle ? Math.round(Math.abs(this.activeVehicle.speed) * 2.4) : 0,
+      isSprinting,
+      activePoliceCount,
+      prompt,
+      activeDialogue: this.activeDialogue,
+      hitMarker: this.activeHitMarker,
+      minimapActors: actors,
+    });
+  }
+
+  // ---- Software-WebGL Safe Render Loop ----
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync?.(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) return;
+      const status = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+      if (status === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private tick = (): void => {
+    if (this.disposed) return;
+    const now = performance.now();
+    const rawDt = (now - this.lastFrameMs) / 1000;
+    this.lastFrameMs = now;
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+    this.updateSimulation(dt);
+    this.postFx.render();
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  };
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+    document.removeEventListener('visibilitychange', this.onBlur);
+    window.removeEventListener('mousedown', this.onMouseDown);
+    window.removeEventListener('mouseup', this.onMouseUp);
+    window.removeEventListener('mousemove', this.onMouseMove);
+    window.removeEventListener('contextmenu', this.onContextMenu);
+    window.removeEventListener('resize', this.onResize);
+
+    gameAudio.stopWeatherAmbience();
+    gameAudio.stopPoliceSiren();
+    this.postFx.dispose();
+    this.textures.dispose();
+    this.renderer.dispose();
+  }
+}
