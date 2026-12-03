@@ -29,6 +29,7 @@ import {
   getAdjustedStorePrice,
   prependNewsArticle,
 } from './news';
+import { createInitialAppearance, STARTER_OWNED_OUTFITS } from './wardrobe';
 
 export const CAREER_TIERS = [
   { title: 'Junior Software Engineer', payMultiplier: 1.0, xpRequired: 0 },
@@ -453,6 +454,9 @@ export function createInitialEconomyState(): EconomyState {
     gameTimeMinutes: 990, // 16:30 Golden Hour
     newsFeed: createInitialNewsFeed(1, 990),
     unreadNewsCount: 0,
+    appearance: createInitialAppearance(),
+    ownedOutfits: [...STARTER_OWNED_OUTFITS],
+    npcReputations: {},
     notifications: [],
   };
 }
@@ -482,22 +486,26 @@ export function pushToast(
 /**
  * Pure vitals update: handles sprint stamina drain, stamina natural regeneration,
  * and gradual passive health recovery after avoiding combat damage.
+ * Accepts optional weather-clothing multipliers for stamina drain and regeneration.
  */
 export function tickVitals(
   vitals: PlayerVitals,
   dt: number,
   isSprinting: boolean,
   isMoving: boolean,
+  modifiers: { staminaDrainMultiplier?: number; staminaRegenMultiplier?: number } = {},
 ): PlayerVitals {
   let { hp, stamina, regenDelayTimer, staminaDelayTimer } = vitals;
+  const drainMult = Math.max(0.25, modifiers.staminaDrainMultiplier ?? 1);
+  const regenMult = Math.max(0.25, modifiers.staminaRegenMultiplier ?? 1);
 
   if (isSprinting && isMoving && stamina > 0) {
-    stamina = Math.max(0, stamina - 26 * dt);
+    stamina = Math.max(0, stamina - 26 * drainMult * dt);
     staminaDelayTimer = 1.15;
   } else {
     staminaDelayTimer = Math.max(0, staminaDelayTimer - dt);
     if (staminaDelayTimer <= 0 && stamina < vitals.maxStamina) {
-      const regenRate = isMoving ? 14 : 24;
+      const regenRate = (isMoving ? 14 : 24) * regenMult;
       stamina = Math.min(vitals.maxStamina, stamina + regenRate * dt);
     }
   }
@@ -517,9 +525,14 @@ export function tickVitals(
   };
 }
 
-export function applyDamage(vitals: PlayerVitals, rawDamage: number): PlayerVitals {
-  if (rawDamage <= 0) return vitals;
-  let remaining = rawDamage;
+export function applyDamage(
+  vitals: PlayerVitals,
+  rawDamage: number,
+  damageTakenMultiplier = 1,
+): PlayerVitals {
+  const scaledDamage = rawDamage * Math.max(0.25, damageTakenMultiplier);
+  if (scaledDamage <= 0) return vitals;
+  let remaining = scaledDamage;
   let armor = vitals.armor;
   let hp = vitals.hp;
 

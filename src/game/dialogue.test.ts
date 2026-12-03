@@ -234,3 +234,55 @@ test('selectContextualNpcDialogue reacts to clear, foggy, and rainy weather for 
   assert.equal(clearGuard.tone, 'warning');
   assert.match(clearGuard.text, /Clear skies|Dry pavement/i);
 });
+
+test('selectContextualNpcDialogue reacts to hostile combat history and trusted personal NPC reputation', () => {
+  const hostileCiv = selectContextualNpcDialogue(
+    {
+      npcId: 'ped_0',
+      speaker: 'FiDi Analyst',
+      role: 'civilian',
+      district: 'Financial District',
+      wantedLevel: 0,
+      weather: 'clear',
+      npcReputation: {
+        npcId: 'ped_0',
+        speaker: 'FiDi Analyst',
+        role: 'civilian',
+        score: -40,
+        dialogueTurns: 0,
+        combatHitsReceived: 1,
+        knockdownsReceived: 1,
+        lastInteractionKind: 'combat_hit',
+        secretDivulged: false,
+      },
+    },
+    () => 0.1,
+  );
+  assert.equal(hostileCiv.tone, 'warning');
+  assert.match(hostileCiv.text, /Stay back|hands where I can see/i);
+
+  const trustedCiv = selectContextualNpcDialogue(
+    {
+      npcId: 'ped_0',
+      speaker: 'FiDi Analyst',
+      role: 'civilian',
+      district: 'Financial District',
+      wantedLevel: 0,
+      weather: 'clear',
+      npcReputation: {
+        npcId: 'ped_0',
+        speaker: 'FiDi Analyst',
+        role: 'civilian',
+        score: 52,
+        dialogueTurns: 3,
+        combatHitsReceived: 0,
+        knockdownsReceived: 0,
+        lastInteractionKind: 'dialogue',
+        secretDivulged: false,
+      },
+    },
+    () => 0.2,
+  );
+  assert.equal(trustedCiv.tone, 'ambient');
+  assert.match(trustedCiv.text, /trusted friend|looking out for you/i);
+});

@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BayPhoneModal } from './components/BayPhoneModal';
 import { CampusModal } from './components/CampusModal';
+import { CharacterModal } from './components/CharacterModal';
 import { GameHud } from './components/GameHud';
 import { InventoryModal } from './components/InventoryModal';
 import { NpcChatModal } from './components/NpcChatModal';
@@ -42,20 +43,37 @@ import {
   selectNpcChatModel,
   trimChatHistoryForApi,
 } from './game/npcAi';
+import {
+  applyNpcDialogueChoice,
+  evaluateFreeformDialogueImpact,
+  getNpcReputationRecord,
+} from './game/npcReputation';
 import { SanFranciscoEngine } from './game/SanFranciscoEngine';
 import { getDistrictName, PLAYER_SPAWN } from './game/sfMap';
+import { executeFastTravel } from './game/fastTravel';
+import {
+  buyOrEquipOutfit,
+  setPlayerHairColor,
+  setPlayerHeadgear,
+  setPlayerSkinTone,
+} from './game/wardrobe';
 import {
   ActiveOverlay,
   CompanyId,
   ConsumableId,
   EconomyState,
   GamePhase,
+  HairColorId,
+  HeadgearId,
   HudSnapshot,
   NpcChatMessage,
   NpcChatTarget,
+  NpcDialogueChoice,
   NpcSpeedMode,
+  OutfitId,
   PhoneAppTab,
   PhotoModeSettings,
+  SkinToneId,
   VehicleModelId,
   WeaponId,
 } from './game/types';
@@ -71,6 +89,7 @@ export default function App() {
 
   const [phase, setPhase] = useState<GamePhase>(() => (shouldAutostart() ? 'playing' : 'title'));
   const [overlay, setOverlay] = useState<ActiveOverlay>('none');
+  const [titleCustomizeOpen, setTitleCustomizeOpen] = useState(false);
   const [phoneTab, setPhoneTab] = useState<PhoneAppTab>('missions');
   const [activeCampus, setActiveCampus] = useState<CompanyId>('aether');
   const [muted, setMuted] = useState(false);
@@ -134,6 +153,10 @@ export default function App() {
     engineRef.current?.setOverlayOpen(overlay !== 'none');
   }, [overlay]);
 
+  useEffect(() => {
+    engineRef.current?.syncPlayerAppearance(economy.appearance);
+  }, [economy.appearance]);
+
   const prevUnlockedCountRef = useRef(economy.unlockedAchievements.length);
   useEffect(() => {
     const count = economy.unlockedAchievements.length;
@@ -191,6 +214,10 @@ export default function App() {
         setOverlay((curr) => (curr === 'inventory' ? 'none' : 'inventory'));
         gameAudio.playUiClick();
       },
+      onToggleCharacter: () => {
+        setOverlay((curr) => (curr === 'character' ? 'none' : 'character'));
+        gameAudio.playUiClick();
+      },
       onTogglePhone: () => {
         setOverlay((curr) => (curr === 'phone' ? 'none' : 'phone'));
         gameAudio.playUiClick();
@@ -219,7 +246,7 @@ export default function App() {
         setOverlay('none');
         setPhase('gameover');
       },
-    });
+    }, phaseRef.current);
 
     engineRef.current = engine;
     engine.setPhase(phaseRef.current);
@@ -234,9 +261,11 @@ export default function App() {
 
   const handleStartPlay = useCallback(() => {
     document.body.dataset.state = 'playing';
+    setTitleCustomizeOpen(false);
     setOverlay('none');
     setPhase('playing');
     engineRef.current?.setPhase('playing');
+    engineRef.current?.syncPlayerAppearance(economyRef.current.appearance);
     gameAudio.playUiClick();
   }, []);
 
@@ -249,9 +278,11 @@ export default function App() {
     setNpcChatTarget(null);
     setNpcError(null);
     setLastFailedPrompt(null);
+    setTitleCustomizeOpen(false);
     setOverlay('none');
     engineRef.current?.resetRun();
     engineRef.current?.syncEquippedWeaponMesh(fresh.inventory.equippedWeapon);
+    engineRef.current?.syncPlayerAppearance(fresh.appearance);
     document.body.dataset.state = 'playing';
     setPhase('playing');
     engineRef.current?.setPhase('playing');
@@ -274,21 +305,59 @@ export default function App() {
     gameAudio.playUiClick();
   }, []);
 
-  const handleSendNpcMessage = useCallback(
-    async (text: string, isRetry = false) => {
-      if (!npcChatTarget || npcSending) return;
-      const trimmed = text.trim();
-      if (!trimmed) return;
-
-      const target = npcChatTarget;
+  const dispatchNpcChatTurn = useCallback(
+    async (
+      target: NpcChatTarget,
+      promptText: string,
+      options: {
+        isRetry: boolean;
+        reputationDelta: number;
+        cashCost: number;
+        grantsSecret: boolean;
+        choiceTone?: NpcDialogueChoice['tone'];
+      },
+    ) => {
+      if (npcSending) return;
       const currentThread = npcThreadsRef.current[target.id] ?? [];
       const historyForApi = trimChatHistoryForApi(currentThread);
 
-      if (!isRetry) {
+      let latestEconomy = economyRef.current;
+      let appliedDelta = 0;
+      let divulgedSecretTitle: string | undefined;
+
+      if (!options.isRetry) {
+        const preview = applyNpcDialogueChoice(economyRef.current, target, {
+          reputationDelta: options.reputationDelta,
+          cashCost: options.cashCost,
+          grantsSecret: options.grantsSecret,
+        });
+        if (!preview.ok) {
+          setNpcError(preview.error ?? 'Unable to complete that dialogue option.');
+          return;
+        }
+        latestEconomy = preview.state;
+        appliedDelta = preview.appliedDelta;
+        divulgedSecretTitle = preview.divulgedSecret?.title;
+        updateEconomy((prev) =>
+          applyNpcDialogueChoice(prev, target, {
+            reputationDelta: options.reputationDelta,
+            cashCost: options.cashCost,
+            grantsSecret: options.grantsSecret,
+          }).state,
+        );
+        if (preview.divulgedSecret || options.cashCost > 0) {
+          gameAudio.playCash();
+        } else {
+          gameAudio.playUiClick();
+        }
+
         const userMsg: NpcChatMessage = {
           id: `u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           role: 'user',
-          text: trimmed,
+          text: promptText,
+          choiceTone: options.choiceTone,
+          reputationDelta: appliedDelta,
+          divulgedSecretTitle,
           createdAt: Date.now(),
         };
         setNpcThreads((prev) => appendNpcMessage(prev, target.id, userMsg));
@@ -301,7 +370,8 @@ export default function App() {
       try {
         const systemInstruction = buildNpcSystemInstruction(target, {
           weather: hudRef.current.weather,
-          economy: economyRef.current,
+          economy: latestEconomy,
+          justDivulgedSecretTitle: divulgedSecretTitle,
         });
         const response = await fetch('/api/npc-chat', {
           method: 'POST',
@@ -310,7 +380,7 @@ export default function App() {
             npcId: target.id,
             npcName: target.speaker,
             systemInstruction,
-            message: trimmed,
+            message: promptText,
             speedMode: npcSpeedMode,
             history: historyForApi,
           }),
@@ -343,12 +413,50 @@ export default function App() {
             ? err.message
             : 'Unable to reach local NPC comms right now.';
         setNpcError(msg);
-        setLastFailedPrompt(trimmed);
+        setLastFailedPrompt(promptText);
       } finally {
         setNpcSending(false);
       }
     },
-    [npcChatTarget, npcSending, npcSpeedMode],
+    [npcSending, npcSpeedMode, updateEconomy],
+  );
+
+  const handleSendNpcMessage = useCallback(
+    async (text: string, isRetry = false) => {
+      if (!npcChatTarget || npcSending) return;
+      const trimmed = text.trim();
+      if (!trimmed) return;
+
+      const record = getNpcReputationRecord(
+        economyRef.current,
+        npcChatTarget.id,
+        npcChatTarget.speaker,
+        npcChatTarget.role,
+      );
+      const impact = evaluateFreeformDialogueImpact(trimmed, record);
+      await dispatchNpcChatTurn(npcChatTarget, trimmed, {
+        isRetry,
+        reputationDelta: impact.reputationDelta,
+        cashCost: 0,
+        grantsSecret: impact.grantsSecret,
+        choiceTone: impact.tone,
+      });
+    },
+    [dispatchNpcChatTurn, npcChatTarget, npcSending],
+  );
+
+  const handleSelectDialogueChoice = useCallback(
+    async (choice: NpcDialogueChoice) => {
+      if (!npcChatTarget || npcSending || choice.locked) return;
+      await dispatchNpcChatTurn(npcChatTarget, choice.promptText, {
+        isRetry: false,
+        reputationDelta: choice.reputationDelta,
+        cashCost: choice.cashCost,
+        grantsSecret: Boolean(choice.grantsSecret),
+        choiceTone: choice.tone,
+      });
+    },
+    [dispatchNpcChatTurn, npcChatTarget, npcSending],
   );
 
   const handleClearNpcThread = useCallback((npcId: string) => {
@@ -426,6 +534,27 @@ export default function App() {
   const handleMarkNewsRead = useCallback(() => {
     updateEconomy((prev) => markNewsRead(prev));
   }, [updateEconomy]);
+
+  const handleFastTravel = useCallback(
+    (destinationId: string) => {
+      const currHud = hudRef.current;
+      const preview = executeFastTravel(
+        economyRef.current,
+        destinationId,
+        currHud.playerX,
+        currHud.playerZ,
+      );
+      if (!preview.ok || !preview.destination) return;
+      const dest = preview.destination;
+      updateEconomy(
+        (prev) => executeFastTravel(prev, destinationId, currHud.playerX, currHud.playerZ).state,
+      );
+      engineRef.current?.fastTravelTo(dest.x, dest.z, dest.yaw);
+      gameAudio.playCash();
+      setOverlay('none');
+    },
+    [updateEconomy],
+  );
 
   const handleSwitchEmployer = useCallback(
     (companyId: CompanyId) => {
@@ -530,6 +659,51 @@ export default function App() {
     [updateEconomy],
   );
 
+  const handleSelectSkinTone = useCallback(
+    (skinToneId: SkinToneId) => {
+      updateEconomy((prev) => setPlayerSkinTone(prev, skinToneId));
+      gameAudio.playUiClick();
+    },
+    [updateEconomy],
+  );
+
+  const handleSelectHairColor = useCallback(
+    (hairColorId: HairColorId) => {
+      updateEconomy((prev) => setPlayerHairColor(prev, hairColorId));
+      gameAudio.playUiClick();
+    },
+    [updateEconomy],
+  );
+
+  const handleSelectHeadgear = useCallback(
+    (headgearId: HeadgearId) => {
+      updateEconomy((prev) => setPlayerHeadgear(prev, headgearId));
+      gameAudio.playUiClick();
+    },
+    [updateEconomy],
+  );
+
+  const handleSelectOrBuyOutfit = useCallback(
+    (outfitId: OutfitId) => {
+      const currentWeather = engineRef.current?.getWeather() ?? hudRef.current.weather;
+      const wasOwned = economyRef.current.ownedOutfits.includes(outfitId);
+      let didSucceed = false;
+      updateEconomy((prev) => {
+        const res = buyOrEquipOutfit(prev, outfitId, currentWeather);
+        didSucceed = res.ok;
+        return res.state;
+      });
+      if (didSucceed) {
+        if (wasOwned) {
+          gameAudio.playUiClick();
+        } else {
+          gameAudio.playCash();
+        }
+      }
+    },
+    [updateEconomy],
+  );
+
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#0b0f17]">
       {/* Isolated WebGL Canvas Container — React HUD updates never unmount this */}
@@ -539,7 +713,28 @@ export default function App() {
         className="fixed inset-0 w-full h-full"
       />
 
-      {phase === 'title' && <TitleScreen onStart={handleStartPlay} />}
+      {phase === 'title' && (
+        <TitleScreen
+          onStart={handleStartPlay}
+          disabledKeys={titleCustomizeOpen}
+          onCustomize={() => {
+            gameAudio.playUiClick();
+            setTitleCustomizeOpen(true);
+          }}
+        />
+      )}
+
+      {phase === 'title' && titleCustomizeOpen && (
+        <CharacterModal
+          economy={economy}
+          weather={hud.weather}
+          onSelectSkinTone={handleSelectSkinTone}
+          onSelectHairColor={handleSelectHairColor}
+          onSelectHeadgear={handleSelectHeadgear}
+          onSelectOrBuyOutfit={handleSelectOrBuyOutfit}
+          onClose={() => setTitleCustomizeOpen(false)}
+        />
+      )}
 
       {phase === 'playing' && (
         <GameHud
@@ -550,6 +745,10 @@ export default function App() {
           onOpenInventory={() => {
             gameAudio.playUiClick();
             setOverlay('inventory');
+          }}
+          onOpenCharacter={() => {
+            gameAudio.playUiClick();
+            setOverlay('character');
           }}
           onOpenPhone={() => {
             gameAudio.playUiClick();
@@ -607,6 +806,22 @@ export default function App() {
             setPhoneTab('armory');
             setOverlay('phone');
           }}
+          onOpenCharacter={() => {
+            gameAudio.playUiClick();
+            setOverlay('character');
+          }}
+          onClose={() => setOverlay('none')}
+        />
+      )}
+
+      {phase === 'playing' && overlay === 'character' && (
+        <CharacterModal
+          economy={economy}
+          weather={hud.weather}
+          onSelectSkinTone={handleSelectSkinTone}
+          onSelectHairColor={handleSelectHairColor}
+          onSelectHeadgear={handleSelectHeadgear}
+          onSelectOrBuyOutfit={handleSelectOrBuyOutfit}
           onClose={() => setOverlay('none')}
         />
       )}
@@ -614,9 +829,13 @@ export default function App() {
       {phase === 'playing' && overlay === 'phone' && (
         <BayPhoneModal
           economy={economy}
+          playerX={hud.playerX}
+          playerZ={hud.playerZ}
+          district={hud.district}
           activeTab={phoneTab}
           onSelectTab={setPhoneTab}
           onMarkNewsRead={handleMarkNewsRead}
+          onFastTravel={handleFastTravel}
           onTrackMission={handleTrackMission}
           onClaimMission={handleClaimMission}
           onAdvanceDayMissions={handleAdvanceDayMissions}
@@ -659,6 +878,9 @@ export default function App() {
             setLastFailedPrompt(null);
           }}
           onChangeSpeedMode={setNpcSpeedMode}
+          onSelectDialogueChoice={(choice) => {
+            void handleSelectDialogueChoice(choice);
+          }}
           onSendMessage={(text) => {
             void handleSendNpcMessage(text, false);
           }}

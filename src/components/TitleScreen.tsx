@@ -2,11 +2,18 @@ import React, { useEffect } from 'react';
 
 interface TitleScreenProps {
   onStart: () => void;
+  onCustomize?: () => void;
+  disabledKeys?: boolean;
 }
 
-export const TitleScreen: React.FC<TitleScreenProps> = ({ onStart }) => {
+export const TitleScreen: React.FC<TitleScreenProps> = ({
+  onStart,
+  onCustomize,
+  disabledKeys = false,
+}) => {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (disabledKeys) return;
       if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
         onStart();
@@ -14,7 +21,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ onStart }) => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onStart]);
+  }, [onStart, disabledKeys]);
 
   return (
     <div
@@ -79,7 +86,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ onStart }) => {
           Climb the engineering ladder by day, steal proprietary silicon secrets by night, manipulate the Bay market, and build your real estate and exotic garage empire.
         </p>
 
-        <div className="flex items-center gap-4 pt-1">
+        <div className="flex flex-wrap items-center gap-3 pt-1">
           <button
             type="button"
             data-start="true"
@@ -92,6 +99,23 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ onStart }) => {
           >
             Enter San Francisco
           </button>
+          {onCustomize && (
+            <button
+              type="button"
+              data-testid="title-customize-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onCustomize();
+              }}
+              className="px-5 py-3.5 bg-slate-900/90 hover:bg-slate-800 text-slate-100 font-display font-bold text-xl tracking-wider uppercase transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white whitespace-nowrap shrink-0"
+              style={{
+                border: '1px solid rgba(255,255,255,0.22)',
+                boxShadow: '0 8px 24px rgba(0, 0, 0, 0.45)',
+              }}
+            >
+              Customize Character
+            </button>
+          )}
         </div>
       </div>
 
@@ -110,6 +134,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ onStart }) => {
         <span>E Campus / Rest</span>
         <span aria-hidden="true">·</span>
         <span>I Inventory</span>
+        <span aria-hidden="true">·</span>
+        <span>C Outfit</span>
         <span aria-hidden="true">·</span>
         <span>Tab BayPhone</span>
         <span aria-hidden="true">·</span>

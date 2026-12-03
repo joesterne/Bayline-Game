@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
 import { GoogleGenAI, ThinkingLevel, type Content } from '@google/genai';
+import { generateLocalFallbackNpcReply } from './src/game/npcAi';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3000;
@@ -30,7 +31,7 @@ function isTransientApiError(err: unknown): boolean {
     return true;
   }
   const msg = err instanceof Error ? err.message : String(err);
-  return /429|503|rate limit|temporarily unavailable|ECONNRESET|ETIMEDOUT/i.test(msg);
+  return /429|503|rate limit|high demand|temporarily unavailable|ECONNRESET|ETIMEDOUT/i.test(msg);
 }
 
 function sanitizeHistory(raw: unknown): Content[] {
@@ -161,37 +162,60 @@ async function startServer(): Promise<void> {
 
     const apiKey = process.env.GEMINI_API_KEY?.trim() ?? '';
     if (!apiKey) {
-      res.status(503).json({
-        error:
-          'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets to chat live with local NPCs.',
-        code: 'MISSING_API_KEY',
-      });
+      const reply = generateLocalFallbackNpcReply(npcName, systemInstruction, message);
+      res.json({ reply, model: 'local-sf-engine' });
       return;
     }
 
-    const model = speedMode === 'fast' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
-    const thinkingLevel =
+    const primaryModel = speedMode === 'fast' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
+    const primaryThinking =
       speedMode === 'fast' ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
     const history = sanitizeHistory(body.history);
 
     try {
       const reply = await generateNpcReplyWithRetry({
         apiKey,
-        model,
-        thinkingLevel,
+        model: primaryModel,
+        thinkingLevel: primaryThinking,
         systemInstruction,
         history,
         message,
       });
 
-      res.json({ reply, model });
-    } catch (err) {
+      res.json({ reply, model: primaryModel });
+    } catch (primaryErr) {
+      // Fall back to gemini-3.1-flash-lite if Standard Hydrogen hits transient capacity spikes
+      if (primaryModel !== 'gemini-3.1-flash-lite' && isTransientApiError(primaryErr)) {
+        try {
+          const fallbackReply = await generateNpcReplyWithRetry({
+            apiKey,
+            model: 'gemini-3.1-flash-lite',
+            thinkingLevel: ThinkingLevel.MINIMAL,
+            systemInstruction,
+            history,
+            message,
+          });
+          res.json({ reply: fallbackReply, model: 'gemini-3.1-flash-lite' });
+          return;
+        } catch {
+          // Fall through to deterministic local NPC reply
+        }
+      }
+
+      if (isTransientApiError(primaryErr)) {
+        const localReply = generateLocalFallbackNpcReply(npcName, systemInstruction, message);
+        res.json({ reply: localReply, model: 'local-sf-engine' });
+        return;
+      }
+
       const status =
-        err && typeof err === 'object' && typeof (err as { status?: number }).status === 'number'
-          ? (err as { status: number }).status
+        primaryErr &&
+        typeof primaryErr === 'object' &&
+        typeof (primaryErr as { status?: number }).status === 'number'
+          ? (primaryErr as { status: number }).status
           : 502;
       const safeStatus = status >= 400 && status < 600 ? status : 502;
-      const errMessage = formatUpstreamErrorMessage(err);
+      const errMessage = formatUpstreamErrorMessage(primaryErr);
 
       res.status(safeStatus).json({
         error: `Local NPC comms error: ${errMessage}`,

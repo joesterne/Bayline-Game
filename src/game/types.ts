@@ -1,8 +1,17 @@
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
-export type ActiveOverlay = 'none' | 'inventory' | 'phone' | 'campus' | 'npc_chat';
+export type ActiveOverlay = 'none' | 'inventory' | 'phone' | 'campus' | 'npc_chat' | 'character';
 
-export type PhoneAppTab = 'missions' | 'news' | 'badges' | 'careers' | 'stocks' | 'realty' | 'motors' | 'armory';
+export type PhoneAppTab =
+  | 'missions'
+  | 'travel'
+  | 'news'
+  | 'badges'
+  | 'careers'
+  | 'stocks'
+  | 'realty'
+  | 'motors'
+  | 'armory';
 
 export type WeaponId = 'fists' | 'taser' | 'pistol' | 'carbine' | 'emp';
 
@@ -15,6 +24,66 @@ export type CompanyId = 'aether' | 'quantis' | 'helios' | 'bayline';
 export type GuardArchetype = 'enforcer' | 'marksman' | 'juggernaut';
 
 export type WeatherState = 'clear' | 'foggy' | 'rainy';
+
+export type OutfitId =
+  | 'commuter_hoodie'
+  | 'solar_lightwear'
+  | 'fog_thermal'
+  | 'storm_shell'
+  | 'stealth_trench';
+
+export type SkinToneId = 'light' | 'warm' | 'olive' | 'deep';
+
+export type HairColorId = 'obsidian' | 'espresso' | 'platinum' | 'copper';
+
+export type HeadgearId = 'shades' | 'beanie' | 'cap' | 'visor';
+
+export interface PlayerAppearance {
+  outfitId: OutfitId;
+  skinToneId: SkinToneId;
+  hairColorId: HairColorId;
+  headgearId: HeadgearId;
+}
+
+export type OutfitWeatherRating = 'optimal' | 'mixed' | 'mismatch';
+
+export interface OutfitWeatherEffectLine {
+  label: string;
+  deltaText: string;
+  kind: 'buff' | 'debuff';
+}
+
+export interface OutfitWeatherEffect {
+  outfitId: OutfitId;
+  weather: WeatherState;
+  rating: OutfitWeatherRating;
+  statusTitle: string;
+  summary: string;
+  moveSpeedMultiplier: number;
+  staminaDrainMultiplier: number;
+  staminaRegenMultiplier: number;
+  damageTakenMultiplier: number;
+  stealthVisibilityMultiplier: number;
+  effects: OutfitWeatherEffectLine[];
+}
+
+export interface OutfitDef {
+  id: OutfitId;
+  name: string;
+  shortName: string;
+  category: string;
+  idealWeather: WeatherState | 'all';
+  idealLabel: string;
+  description: string;
+  price: number;
+  jacketHex: number;
+  pantsHex: number;
+  accentHex: number;
+  swatchPrimary: string;
+  swatchSecondary: string;
+  swatchAccent: string;
+  hasCoatHem: boolean;
+}
 
 export type MissionKind =
   | 'deliver_district'
@@ -225,6 +294,9 @@ export interface EconomyState {
   gameTimeMinutes: number; // 0..1440 (starts at 16:30 golden hour = 990)
   newsFeed: NewsArticle[];
   unreadNewsCount: number;
+  appearance: PlayerAppearance;
+  ownedOutfits: OutfitId[];
+  npcReputations: Record<string, NpcReputationRecord>;
   notifications: ToastMessage[];
 }
 
@@ -236,6 +308,45 @@ export interface ToastMessage {
 }
 
 export type NpcRole = 'civilian' | 'guard' | 'police';
+
+export type NpcStandingTier = 'hostile' | 'wary' | 'neutral' | 'friendly' | 'trusted';
+
+export type NpcSecretWillingness = 'refuses' | 'reluctant' | 'open' | 'willing' | 'divulged';
+
+export type NpcDialogueChoiceTone =
+  | 'rapport'
+  | 'inquiry'
+  | 'apology'
+  | 'bribe'
+  | 'intimidate'
+  | 'secret';
+
+export interface NpcReputationRecord {
+  npcId: string;
+  speaker: string;
+  role: NpcRole;
+  score: number; // -100 .. +100
+  dialogueTurns: number;
+  combatHitsReceived: number;
+  knockdownsReceived: number;
+  lastInteractionKind: 'none' | 'dialogue' | 'combat_hit' | 'combat_ko' | 'secret_shared';
+  secretDivulged: boolean;
+  divulgedSecretTitle?: string;
+}
+
+export interface NpcDialogueChoice {
+  id: string;
+  label: string;
+  promptText: string;
+  tone: NpcDialogueChoiceTone;
+  reputationDelta: number;
+  cashCost: number;
+  locked: boolean;
+  lockReason?: string;
+  grantsSecret?: boolean;
+  minScore?: number;
+  badgeLabel: string;
+}
 
 export type NpcDialogueTone = 'ambient' | 'warning' | 'wanted' | 'police';
 
@@ -289,6 +400,9 @@ export interface NpcChatMessage {
   role: 'user' | 'model';
   text: string;
   model?: string;
+  choiceTone?: NpcDialogueChoiceTone;
+  reputationDelta?: number;
+  divulgedSecretTitle?: string;
   createdAt: number;
 }
 

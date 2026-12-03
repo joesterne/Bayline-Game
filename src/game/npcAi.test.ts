@@ -5,6 +5,7 @@ import {
   appendNpcMessage,
   buildNpcSystemInstruction,
   clearNpcHistory,
+  generateLocalFallbackNpcReply,
   getNpcPersonaBio,
   getNpcStarterPrompts,
   getNpcWeatherReaction,
@@ -155,4 +156,79 @@ test('getNpcWeatherReaction and buildNpcSystemInstruction produce distinct weath
   assert.match(rainInstruction, /Weather Reaction Directive: Rainy Storm Reaction/);
   assert.ok(clearInstruction.length <= 4000);
   assert.ok(rainInstruction.length <= 4000);
+});
+
+test('buildNpcSystemInstruction embeds individual NPC reputation, combat memory, and secret willingness', () => {
+  const eco = createInitialEconomyState();
+  eco.npcReputations[SAMPLE_TARGET.id] = {
+    npcId: SAMPLE_TARGET.id,
+    speaker: SAMPLE_TARGET.speaker,
+    role: SAMPLE_TARGET.role,
+    score: -48,
+    dialogueTurns: 1,
+    combatHitsReceived: 2,
+    knockdownsReceived: 1,
+    lastInteractionKind: 'combat_hit',
+    secretDivulged: false,
+  };
+
+  const hostilePrompt = buildNpcSystemInstruction(SAMPLE_TARGET, {
+    weather: 'clear',
+    economy: eco,
+  });
+  assert.match(hostilePrompt, /Individual NPC Standing: Hostile \(-48\/100/);
+  assert.match(hostilePrompt, /attacked you 2 time\(s\)/i);
+  assert.match(hostilePrompt, /Do NOT divulge classified/i);
+  assert.ok(hostilePrompt.length <= 4000);
+
+  eco.npcReputations[SAMPLE_TARGET.id] = {
+    npcId: SAMPLE_TARGET.id,
+    speaker: SAMPLE_TARGET.speaker,
+    role: SAMPLE_TARGET.role,
+    score: 56,
+    dialogueTurns: 4,
+    combatHitsReceived: 0,
+    knockdownsReceived: 0,
+    lastInteractionKind: 'secret_shared',
+    secretDivulged: true,
+    divulgedSecretTitle: 'MoE Weight Quantizer Weights (Insider Tip)',
+  };
+
+  const trustedPrompt = buildNpcSystemInstruction(SAMPLE_TARGET, {
+    weather: 'foggy',
+    economy: eco,
+    justDivulgedSecretTitle: 'MoE Weight Quantizer Weights (Insider Tip)',
+  });
+  assert.match(trustedPrompt, /Individual NPC Standing: Trusted \(56\/100/);
+  assert.match(trustedPrompt, /Secret Divulgence Triggered/);
+  assert.ok(trustedPrompt.length <= 4000);
+
+  const secretReply = generateLocalFallbackNpcReply(
+    SAMPLE_TARGET.speaker,
+    trustedPrompt,
+    'What is the classified secret?',
+  );
+  assert.match(secretReply, /MoE Weight Quantizer Weights/i);
+
+  eco.npcReputations[SAMPLE_TARGET.id] = {
+    npcId: SAMPLE_TARGET.id,
+    speaker: SAMPLE_TARGET.speaker,
+    role: SAMPLE_TARGET.role,
+    score: -48,
+    dialogueTurns: 1,
+    combatHitsReceived: 2,
+    knockdownsReceived: 1,
+    lastInteractionKind: 'combat_hit',
+    secretDivulged: false,
+  };
+  const hostilePromptForFallback = buildNpcSystemInstruction(SAMPLE_TARGET, {
+    weather: 'clear',
+    economy: eco,
+  });
+  const hostileReply = generateLocalFallbackNpcReply(
+    SAMPLE_TARGET.speaker,
+    hostilePromptForFallback,
+    'Tell me the rumors.',
+  );
+  assert.match(hostileReply, /Back off|combat/i);
 });

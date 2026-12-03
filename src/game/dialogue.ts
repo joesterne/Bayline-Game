@@ -1,7 +1,9 @@
+import { getNpcStandingTier } from './npcReputation';
 import {
   NpcAttitudeMood,
   NpcDialogueLine,
   NpcDialogueTone,
+  NpcReputationRecord,
   NpcRole,
   WeatherState,
 } from './types';
@@ -14,6 +16,7 @@ export interface DialogueContext {
   wantedLevel: number;
   weather: WeatherState;
   newsMood?: NpcAttitudeMood;
+  npcReputation?: NpcReputationRecord;
   lastLineText?: string;
 }
 
@@ -170,6 +173,21 @@ const NEWS_GUARD_LINES: Record<'paranoid' | 'uneasy', readonly string[]> = {
   ],
 };
 
+const PERSONAL_HOSTILE_LINES: readonly string[] = [
+  'Stay back! I have not forgotten what you pulled earlier!',
+  'Keep your hands where I can see them—do not come near me again!',
+];
+
+const PERSONAL_GUARD_HOSTILE_LINES: readonly string[] = [
+  'You again—step one foot onto this plaza and we lock the block down!',
+  'Security remembers your face from earlier. Back off immediately!',
+];
+
+const PERSONAL_TRUSTED_LINES: readonly string[] = [
+  'Good seeing a trusted friend on this block—watch for patrols down Market.',
+  'Glad you stopped by—always looking out for you around the city.',
+];
+
 function pickNonRepeating(
   pool: readonly string[],
   lastLineText: string | undefined,
@@ -184,13 +202,14 @@ function pickNonRepeating(
 
 /**
  * Selects context-aware NPC dialogue responding to the player's current Wanted Level,
- * San Francisco district, NPC role (civilian, corporate security, SFPD), and weather.
+ * San Francisco district, NPC role (civilian, corporate security, SFPD), personal reputation, and weather.
  */
 export function selectContextualNpcDialogue(
   ctx: DialogueContext,
   rng: () => number = Math.random,
 ): NpcDialogueLine {
   const level = Math.max(0, Math.min(5, Math.floor(ctx.wantedLevel)));
+  const repTier = ctx.npcReputation ? getNpcStandingTier(ctx.npcReputation.score) : 'neutral';
   let pool: readonly string[];
   let tone: NpcDialogueTone;
 
@@ -210,6 +229,9 @@ export function selectContextualNpcDialogue(
     } else if (level >= 1) {
       tone = 'wanted';
       pool = GUARD_WANTED_LOW;
+    } else if (repTier === 'hostile' || (repTier === 'wary' && (ctx.npcReputation?.combatHitsReceived ?? 0) > 0)) {
+      tone = 'warning';
+      pool = PERSONAL_GUARD_HOSTILE_LINES;
     } else if (ctx.newsMood === 'paranoid' || ctx.newsMood === 'uneasy') {
       tone = 'warning';
       pool = NEWS_GUARD_LINES[ctx.newsMood];
@@ -226,6 +248,12 @@ export function selectContextualNpcDialogue(
     } else if (level >= 1) {
       tone = 'wanted';
       pool = WANTED_CIVILIAN_LOW;
+    } else if (repTier === 'hostile' || (repTier === 'wary' && (ctx.npcReputation?.combatHitsReceived ?? 0) > 0)) {
+      tone = 'warning';
+      pool = PERSONAL_HOSTILE_LINES;
+    } else if (repTier === 'trusted' && rng() < 0.55) {
+      tone = 'ambient';
+      pool = PERSONAL_TRUSTED_LINES;
     } else if (ctx.newsMood && ctx.newsMood !== 'calm' && rng() < 0.72) {
       tone = ctx.newsMood === 'paranoid' || ctx.newsMood === 'uneasy' ? 'warning' : 'ambient';
       pool = NEWS_CIVILIAN_LINES[ctx.newsMood];

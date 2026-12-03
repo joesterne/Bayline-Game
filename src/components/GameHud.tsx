@@ -3,8 +3,10 @@ import { PHOTO_FILTER_PRESETS } from '../game/combatFeedback';
 import { formatMoney, WEAPONS } from '../game/economy';
 import { EconomyState, HudSnapshot, PhotoModeSettings, WeaponId } from '../game/types';
 import { getHudWeatherTheme, WEATHER_PROFILES } from '../game/weather';
+import { computeOutfitWeatherEffects, OUTFITS } from '../game/wardrobe';
 import { Minimap } from './Minimap';
 import { WantedLevelIndicator } from './WantedLevelIndicator';
+import { WeatherHudLayer } from './WeatherHudLayer';
 
 interface GameHudProps {
   economy: EconomyState;
@@ -12,6 +14,7 @@ interface GameHudProps {
   muted: boolean;
   onEquipWeapon: (w: WeaponId) => void;
   onOpenInventory: () => void;
+  onOpenCharacter: () => void;
   onOpenPhone: () => void;
   onOpenNpcChat: () => void;
   onCycleWeather: () => void;
@@ -37,6 +40,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   muted,
   onEquipWeapon,
   onOpenInventory,
+  onOpenCharacter,
   onOpenPhone,
   onOpenNpcChat,
   onCycleWeather,
@@ -73,6 +77,11 @@ export const GameHud: React.FC<GameHudProps> = ({
   const lowHp = hpPct <= 28;
   const claimableMissions = economy.dailyMissions.filter((m) => m.status === 'completed').length;
   const weatherTheme = useMemo(() => getHudWeatherTheme(hud.weather), [hud.weather]);
+  const activeOutfit = OUTFITS[economy.appearance.outfitId] ?? OUTFITS.commuter_hoodie;
+  const outfitWeatherFx = useMemo(
+    () => computeOutfitWeatherEffects(economy.appearance.outfitId, hud.weather),
+    [economy.appearance.outfitId, hud.weather],
+  );
 
   const photoActive = hud.photoMode.active;
 
@@ -211,75 +220,8 @@ export const GameHud: React.FC<GameHudProps> = ({
       data-weather-theme={hud.weather}
       className="fixed inset-0 z-10 pointer-events-none select-none"
     >
-      {/* Dynamic Weather HUD Tint & Perimeter Atmospheric Overlay */}
-      <div
-        data-testid="hud-weather-overlay"
-        data-weather={hud.weather}
-        aria-hidden="true"
-        className="fixed inset-0 pointer-events-none transition-opacity duration-500"
-        style={{ background: weatherTheme.vignetteGradient }}
-      >
-        <div
-          className="absolute inset-x-0 top-0 h-[16%] pointer-events-none"
-          style={{ background: weatherTheme.topEdgeGlow }}
-        />
-
-        {weatherTheme.hasFogDrift && (
-          <div
-            data-testid="hud-weather-fog"
-            className="absolute inset-0 pointer-events-none"
-          >
-            <div
-              className="absolute inset-x-0 top-0 h-[18%]"
-              style={{
-                background:
-                  'linear-gradient(180deg, rgba(226, 232, 240, 0.22) 0%, rgba(203, 213, 225, 0.08) 55%, rgba(203, 213, 225, 0) 100%)',
-              }}
-            />
-            <div
-              className="absolute inset-x-0 bottom-0 h-[16%]"
-              style={{
-                background:
-                  'linear-gradient(0deg, rgba(203, 213, 225, 0.18) 0%, rgba(148, 163, 184, 0.06) 55%, rgba(148, 163, 184, 0) 100%)',
-              }}
-            />
-          </div>
-        )}
-
-        {weatherTheme.hasRainStreaks && (
-          <svg
-            data-testid="hud-weather-rain"
-            className="absolute inset-0 w-full h-full pointer-events-none"
-            viewBox="0 0 1000 1000"
-            preserveAspectRatio="none"
-          >
-            {[
-              { x: 44, y: 58, len: 52, op: 0.22 },
-              { x: 108, y: 120, len: 68, op: 0.18 },
-              { x: 172, y: 42, len: 48, op: 0.2 },
-              { x: 855, y: 74, len: 56, op: 0.22 },
-              { x: 928, y: 142, len: 64, op: 0.24 },
-              { x: 782, y: 38, len: 44, op: 0.16 },
-              { x: 64, y: 825, len: 58, op: 0.2 },
-              { x: 145, y: 892, len: 46, op: 0.17 },
-              { x: 874, y: 834, len: 62, op: 0.22 },
-              { x: 942, y: 765, len: 50, op: 0.18 },
-            ].map((s, idx) => (
-              <line
-                key={idx}
-                x1={s.x}
-                y1={s.y}
-                x2={s.x - s.len * 0.22}
-                y2={s.y + s.len}
-                stroke="#7dd3fc"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeOpacity={s.op}
-              />
-            ))}
-          </svg>
-        )}
-      </div>
+      {/* Procedural Canvas 2D Weather Effect Layer (falling rain & droplets, drifting coastal fog vignette, clear motes) */}
+      <WeatherHudLayer weather={hud.weather} speedBoost={hud.speedLinesIntensity} />
 
       {/* Radial Speed Lines overlay during high-speed driving, drifting & sprinting */}
       {hud.speedLinesIntensity > 0.02 && (
@@ -389,6 +331,65 @@ export const GameHud: React.FC<GameHudProps> = ({
             {WEATHER_PROFILES[hud.weather].label}
           </span>
         </div>
+
+        {/* Active Outfit Weather Buff / Debuff Readout */}
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="hud-outfit-status"
+          data-outfit-id={activeOutfit.id}
+          data-outfit-rating={outfitWeatherFx.rating}
+          aria-label={`Outfit: ${activeOutfit.name}, ${outfitWeatherFx.statusTitle}. Click to customize`}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onOpenCharacter();
+          }}
+          className="px-2.5 py-1.5 flex items-center gap-2 text-left text-[11px] font-mono-num pointer-events-auto transition-colors duration-300 hover:brightness-110 cursor-pointer"
+          style={{
+            backgroundColor: weatherTheme.panelBg,
+            border:
+              outfitWeatherFx.rating === 'optimal'
+                ? '1px solid rgba(52, 211, 153, 0.38)'
+                : outfitWeatherFx.rating === 'mismatch'
+                  ? '1px solid rgba(248, 113, 113, 0.42)'
+                  : `1px solid ${weatherTheme.panelBorder}`,
+            boxShadow: weatherTheme.panelShadow,
+          }}
+        >
+          <span
+            className="w-2.5 h-2.5 shrink-0"
+            style={{
+              backgroundColor: activeOutfit.swatchPrimary,
+              border: `1px solid ${activeOutfit.swatchAccent}`,
+            }}
+            aria-hidden="true"
+          />
+          <span className="text-slate-100 font-semibold truncate">{activeOutfit.shortName}</span>
+          <span className="text-slate-500" aria-hidden="true">·</span>
+          <span
+            className={
+              outfitWeatherFx.rating === 'optimal'
+                ? 'text-emerald-400 font-bold shrink-0'
+                : outfitWeatherFx.rating === 'mismatch'
+                  ? 'text-rose-400 font-bold shrink-0'
+                  : 'text-amber-300 font-bold shrink-0'
+            }
+          >
+            {outfitWeatherFx.rating === 'optimal'
+              ? 'BUFF'
+              : outfitWeatherFx.rating === 'mismatch'
+                ? 'DEBUFF'
+                : 'MIXED'}
+          </span>
+          {outfitWeatherFx.effects[0] && (
+            <>
+              <span className="text-slate-500 hidden sm:inline" aria-hidden="true">·</span>
+              <span className="text-slate-300 truncate hidden sm:inline">
+                {outfitWeatherFx.effects[0].deltaText}
+              </span>
+            </>
+          )}
+        </button>
 
         {/* Transient event feed (auto-cleans after recent events) */}
         <div className="flex flex-col gap-1.5">
@@ -501,6 +502,28 @@ export const GameHud: React.FC<GameHudProps> = ({
               <path d="M9 7V5a3 3 0 0 1 6 0v2" />
             </svg>
             <span>Bag [I]</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Customize Character & Outfit"
+            data-testid="hud-outfit-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onOpenCharacter();
+            }}
+            className="h-9 px-3 flex items-center gap-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            style={{
+              backgroundColor: weatherTheme.panelBg,
+              border: `1px solid ${weatherTheme.panelBorder}`,
+            }}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+              <circle cx="12" cy="7" r="4" />
+            </svg>
+            <span>Outfit [C]</span>
           </button>
 
           <button

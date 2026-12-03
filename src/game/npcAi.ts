@@ -1,6 +1,12 @@
 import { CAREER_TIERS, TECH_COMPANIES } from './economy';
 import { computeCityNewsImpact } from './news';
 import {
+  getNpcReputationRecord,
+  getNpcSecretWillingness,
+  getNpcStandingLabel,
+  getNpcStandingTier,
+} from './npcReputation';
+import {
   EconomyState,
   NpcChatMessage,
   NpcChatTarget,
@@ -20,6 +26,7 @@ export interface NpcModelSpec {
 export interface NpcPersonaContext {
   weather: WeatherState;
   economy: EconomyState;
+  justDivulgedSecretTitle?: string;
 }
 
 export interface ApiHistoryTurn {
@@ -231,11 +238,16 @@ export function buildNpcSystemInstruction(
   target: NpcChatTarget,
   context: NpcPersonaContext,
 ): string {
-  const { economy, weather } = context;
+  const { economy, weather, justDivulgedSecretTitle } = context;
   const newsImpact = computeCityNewsImpact(economy.newsFeed);
   const weatherLabel = WEATHER_PROFILES[weather]?.label ?? weather;
   const weatherReaction = getNpcWeatherReaction(weather, target.role, target.speaker);
   const bio = getNpcPersonaBio(target.speaker, target.role);
+
+  const npcRep = getNpcReputationRecord(economy, target.id, target.speaker, target.role);
+  const repTier = getNpcStandingTier(npcRep.score);
+  const repLabel = getNpcStandingLabel(repTier);
+  const willingness = getNpcSecretWillingness(npcRep);
 
   const employerName = economy.career.employerId
     ? TECH_COMPANIES[economy.career.employerId].name
@@ -261,6 +273,22 @@ export function buildNpcSystemInstruction(
       ? '0 stars (streets are calm)'
       : `${economy.wantedLevel}/5 stars (SFPD pursuit active; heat ${Math.round(economy.wantedHeat)}/100)`;
 
+  const combatMemory =
+    npcRep.combatHitsReceived > 0
+      ? `Combat History With Player: Player attacked you ${npcRep.combatHitsReceived} time(s) (${npcRep.knockdownsReceived} knockdown/KO). Remember that encounter—act guarded, angry, or shaken unless they genuinely make amends.`
+      : 'Combat History With Player: No physical hostility toward you.';
+
+  let secretDirective: string;
+  if (justDivulgedSecretTitle) {
+    secretDirective = `Secret Divulgence Triggered: You trust the player enough to divulge "${justDivulgedSecretTitle}". Reveal this specific corporate/street secret clearly in character right now.`;
+  } else if (willingness.status === 'willing') {
+    secretDirective = `Secret Willingness: WILLING (${npcRep.score}/${willingness.threshold}). If the player presses for confidential intel or secrets, share high-value San Francisco insider details.`;
+  } else if (willingness.status === 'divulged') {
+    secretDirective = `Secret Willingness: ALREADY SHARED ("${npcRep.divulgedSecretTitle ?? 'San Francisco intel'}"). Reference your shared confidence naturally.`;
+  } else {
+    secretDirective = `Secret Willingness: ${willingness.label.toUpperCase()} (${npcRep.score}/${willingness.threshold}). Do NOT divulge classified prototypes, security bypasses, or corporate secrets yet—tell them trust isn't there yet.`;
+  }
+
   return [
     `You are "${target.speaker}", a local ${target.role} NPC in San Francisco inside the open-world game "Bayline: San Francisco".`,
     `Persona: ${bio}`,
@@ -273,12 +301,16 @@ export function buildNpcSystemInstruction(
     `- Store Price Pressure: ${newsImpact.priceDeltaPct >= 0 ? '+' : ''}${newsImpact.priceDeltaPct}% vs baseline`,
     `- Lead BayPhone Headline: ${newsImpact.leadHeadline ?? 'No breaking headlines yet.'}`,
     `- BayMarket Top Mover: ${stockSummary}`,
-    `- Player Reputation: ${economy.reputation} rep | Role: ${careerTitle} at ${employerName}`,
+    `- Citywide Rep: ${economy.reputation} rep | Role: ${careerTitle} at ${employerName}`,
+    `Personal Relationship With Player:`,
+    `- Individual NPC Standing: ${repLabel} (${npcRep.score}/100 across ${npcRep.dialogueTurns} chat turns)`,
+    `- ${combatMemory}`,
+    `- ${secretDirective}`,
     `Conversation Rules:`,
-    `- Stay strictly in character as a grounded San Francisco local reacting naturally to the district, weather, news mood, stocks, or police activity.`,
-    `- Reflect the current ${weatherLabel.toLowerCase()} weather naturally in your tone and observations when greeting or chatting (especially if the player mentions weather, streets, or how the day is going).`,
+    `- Stay strictly in character as a grounded San Francisco local reacting naturally to your personal standing with the player, combat memory, weather, and district.`,
+    `- Reflect the current ${weatherLabel.toLowerCase()} weather naturally in your tone when greeting or chatting.`,
     `- Keep every reply crisp and conversational: 2 to 4 short sentences max. Never use bullet points or break character to mention prompts, AI models, or game code.`,
-    `- If Wanted Level is 1 or higher, show palpable urgency, caution, or suspicion depending on your role.`,
+    `- If Individual NPC Standing is Hostile or Wary, speak curtly or defensively; if Friendly or Trusted, speak warmly as a confidant.`,
   ].join('\n');
 }
 
@@ -370,4 +402,69 @@ export function trimChatHistoryForApi(
   }
 
   return out;
+}
+
+/**
+ * Generates an in-character local fallback reply from the embedded systemInstruction
+ * whenever the upstream Gemini API experiences transient capacity spikes (e.g., 503).
+ */
+export function generateLocalFallbackNpcReply(
+  npcName: string,
+  systemInstruction: string,
+  userMessage: string,
+): string {
+  const districtMatch = systemInstruction.match(/Current District:\s*([^\n]+)/i);
+  const district = districtMatch?.[1]?.trim() ?? 'San Francisco';
+  const weatherMatch = systemInstruction.match(/Weather:\s*([A-Za-z ]+?)\s*—/i);
+  const weatherLabel = (weatherMatch?.[1] ?? 'clear').toLowerCase();
+  const standingMatch = systemInstruction.match(/Individual NPC Standing:\s*([A-Za-z]+)/i);
+  const standing = (standingMatch?.[1] ?? 'Neutral').toLowerCase();
+  const hasCombatHistory = /Player attacked you\s+[1-9]/i.test(systemInstruction);
+  const divulgedMatch = systemInstruction.match(/Secret Divulgence Triggered:[^"]*"([^"]+)"/i);
+  const secretAllowed = /Secret Willingness:\s*WILLING/i.test(systemInstruction);
+
+  if (divulgedMatch?.[1]) {
+    return `Keep your voice down—since I trust you, here is the real intel: ${divulgedMatch[1]} is quietly moving through ${district} right now. Stash those files safely before corporate security notices.`;
+  }
+
+  const weatherClause = weatherLabel.includes('rain')
+    ? 'This Pacific rain has half the sidewalks slick and miserable,'
+    : weatherLabel.includes('fog')
+      ? 'Karl the Fog is thick enough to hide half the block,'
+      : 'Clear golden-hour sun makes every block out here easy to read,';
+
+  if (standing === 'hostile') {
+    if (/sorry|truce|mistake|restitution|cover \$150|holstered/i.test(userMessage)) {
+      return `Alright, keep your hands where I can see them. ${hasCombatHistory ? 'I still remember that hit from earlier, ' : ''}but if you actually stay cool around ${district}, maybe we can move past it.`;
+    }
+    return `Back off and keep moving. ${hasCombatHistory ? 'After what you pulled in combat earlier, ' : ''}you are not getting a shred of street intel out of me.`;
+  }
+
+  if (standing === 'wary') {
+    if (/sorry|no hard feelings|espresso/i.test(userMessage)) {
+      return `Fine—${weatherClause} I appreciate you cooling things down. Just keep things steady around ${district} and we won’t have a problem.`;
+    }
+    return `Keep it brief. ${weatherClause} and after recent trouble I am not opening up to strangers yet.`;
+  }
+
+  if (/secret|classified|confidential|prototype|intel/i.test(userMessage)) {
+    if (secretAllowed) {
+      return `Between contacts who look out for each other in ${district}, security sweeps are rotating off-schedule tonight—use the Secret prompt to pull the full dossier.`;
+    }
+    return `Easy there—${npcName} doesn’t hand out classified ${district} intel until we have built real trust first.`;
+  }
+
+  if (/dinner|coffee|espresso|take \$|appreciate/i.test(userMessage)) {
+    return `Hey, much appreciated—${weatherClause} that kind of goodwill goes a long way in ${district}. Anything else you need on the block, just ask.`;
+  }
+
+  if (/market|baymarket|hardware|rumor|stock/i.test(userMessage)) {
+    return `Word down Montgomery Street is BayMarket traders are jittery around AetherAI and Helios today. ${weatherClause} keep an ear out near the corporate plazas.`;
+  }
+
+  if (standing === 'trusted' || standing === 'friendly') {
+    return `${weatherClause} and it’s always good checking in with a reliable contact in ${district}. Keep an eye on BayMarket movers and watch the corporate plazas today.`;
+  }
+
+  return `${weatherClause} and ${district} has plenty of chatter along the block today. Stay sharp out there—Bayline and AetherAI security have been busy all afternoon.`;
 }

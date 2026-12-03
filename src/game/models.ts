@@ -1,8 +1,16 @@
 import * as THREE from 'three';
 import { BuildingFootprint } from './sfMap';
 import { ProceduralTexturePack } from './textures';
-import { GuardArchetype, VehicleModelId, WeaponId } from './types';
+import { GuardArchetype, HeadgearId, VehicleModelId, WeaponId } from './types';
 import { TrafficArchetype } from './traffic';
+
+export interface HumanAppearanceMaterials {
+  jacketMat: THREE.MeshStandardMaterial;
+  pantsMat: THREE.MeshStandardMaterial;
+  skinMat: THREE.MeshStandardMaterial;
+  accentMat: THREE.MeshStandardMaterial;
+  hairMat: THREE.MeshStandardMaterial;
+}
 
 export interface ArticulatedHumanRig {
   root: THREE.Group;
@@ -15,6 +23,9 @@ export interface ArticulatedHumanRig {
   weaponMeshes: Record<WeaponId, THREE.Object3D>;
   telegraphRing?: THREE.Mesh;
   hitFlashMaterials: THREE.MeshStandardMaterial[];
+  appearanceMaterials: HumanAppearanceMaterials;
+  headgearMeshes?: Record<HeadgearId, THREE.Object3D>;
+  coatHem?: THREE.Mesh;
 }
 
 export interface VehicleRig {
@@ -70,6 +81,11 @@ export function createHumanRig(
     roughness: 0.3,
     metalness: 0.65,
   });
+  const hairMat = new THREE.MeshStandardMaterial({
+    color: 0x1a1c22,
+    roughness: 0.58,
+    metalness: 0.08,
+  });
   const shoeMat = new THREE.MeshStandardMaterial({
     color: 0x1a1c22,
     roughness: 0.55,
@@ -115,6 +131,7 @@ export function createHumanRig(
   bodyGroup.add(collar);
 
   // Archetype-specific silhouette parts
+  let coatHem: THREE.Mesh | undefined;
   if (options.archetype === 'juggernaut') {
     const leftPauldron = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.22, 0.34), accentMat);
     leftPauldron.position.set(-0.36, 1.38, 0);
@@ -124,22 +141,26 @@ export function createHumanRig(
     chestPlate.position.set(0, 1.2, 0.02);
     bodyGroup.add(leftPauldron, rightPauldron, chestPlate);
   } else if (!options.archetype) {
-    // Protagonist commuter tech sling backpack
+    // Protagonist commuter tech sling backpack + toggleable long coat/parka hem
     const backpack = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.42, 0.16), shoeMat);
     backpack.position.set(0, 1.18, -0.2);
     backpack.castShadow = true;
     const packAccent = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.06, 0.03), accentMat);
     packAccent.position.set(0, 1.32, -0.285);
-    bodyGroup.add(backpack, packAccent);
+    coatHem = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.28, 0.3), jacketMat);
+    coatHem.position.set(0, 0.78, 0);
+    coatHem.visible = false;
+    bodyGroup.add(backpack, packAccent, coatHem);
   }
 
-  // Head + Hair / Helmet + Sunglasses/Visor
+  // Head + Hair / Helmet + Sunglasses/Headgear variants
   const headGroup = new THREE.Group();
   headGroup.position.set(0, 1.62, 0);
   const head = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.29, 0.27), skinMat);
   head.castShadow = true;
   headGroup.add(head);
 
+  let headgearMeshes: Record<HeadgearId, THREE.Object3D> | undefined;
   if (options.archetype === 'marksman' || options.archetype === 'juggernaut') {
     const helmet = new THREE.Mesh(new THREE.BoxGeometry(0.31, 0.18, 0.31), accentMat);
     helmet.position.set(0, 0.08, -0.01);
@@ -156,11 +177,56 @@ export function createHumanRig(
     visor.position.set(0, 0.02, 0.14);
     headGroup.add(helmet, visor);
   } else {
-    const hair = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.13, 0.29), shoeMat);
+    const hair = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.13, 0.29), hairMat);
     hair.position.set(0, 0.12, -0.02);
+    headGroup.add(hair);
+
+    const shadesGroup = new THREE.Group();
     const shades = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.065, 0.04), glassMat);
     shades.position.set(0, 0.02, 0.135);
-    headGroup.add(hair, shades);
+    shadesGroup.add(shades);
+
+    const beanieGroup = new THREE.Group();
+    const beanieCrown = new THREE.Mesh(new THREE.BoxGeometry(0.31, 0.17, 0.31), accentMat);
+    beanieCrown.position.set(0, 0.13, -0.01);
+    const beanieCuff = new THREE.Mesh(new THREE.BoxGeometry(0.325, 0.06, 0.325), jacketMat);
+    beanieCuff.position.set(0, 0.08, -0.01);
+    beanieGroup.add(beanieCrown, beanieCuff);
+
+    const capGroup = new THREE.Group();
+    const capDome = new THREE.Mesh(new THREE.BoxGeometry(0.305, 0.12, 0.305), accentMat);
+    capDome.position.set(0, 0.13, -0.01);
+    const capBrim = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.035, 0.16), jacketMat);
+    capBrim.position.set(0, 0.085, 0.18);
+    capGroup.add(capDome, capBrim);
+
+    const visorGroup = new THREE.Group();
+    const visorBand = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.05, 0.3), jacketMat);
+    visorBand.position.set(0, 0.05, 0);
+    const visorLens = new THREE.Mesh(
+      new THREE.BoxGeometry(0.27, 0.085, 0.055),
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.75,
+        roughness: 0.15,
+        metalness: 0.85,
+      }),
+    );
+    visorLens.position.set(0, 0.025, 0.14);
+    visorGroup.add(visorBand, visorLens);
+
+    headgearMeshes = {
+      shades: shadesGroup,
+      beanie: beanieGroup,
+      cap: capGroup,
+      visor: visorGroup,
+    };
+    Object.values(headgearMeshes).forEach((m) => {
+      m.visible = false;
+      headGroup.add(m);
+    });
+    headgearMeshes.shades.visible = true;
   }
   bodyGroup.add(headGroup);
 
@@ -290,7 +356,45 @@ export function createHumanRig(
     weaponMeshes,
     telegraphRing,
     hitFlashMaterials,
+    appearanceMaterials: {
+      jacketMat,
+      pantsMat,
+      skinMat,
+      accentMat,
+      hairMat,
+    },
+    headgearMeshes,
+    coatHem,
   };
+}
+
+export function applyHumanAppearanceToRig(
+  rig: ArticulatedHumanRig,
+  spec: {
+    jacketHex: number;
+    pantsHex: number;
+    skinHex: number;
+    accentHex: number;
+    hairHex: number;
+    headgearId: HeadgearId;
+    hasCoatHem: boolean;
+  },
+): void {
+  const { jacketMat, pantsMat, skinMat, accentMat, hairMat } = rig.appearanceMaterials;
+  jacketMat.color.setHex(spec.jacketHex);
+  pantsMat.color.setHex(spec.pantsHex);
+  skinMat.color.setHex(spec.skinHex);
+  accentMat.color.setHex(spec.accentHex);
+  hairMat.color.setHex(spec.hairHex);
+
+  if (rig.coatHem) {
+    rig.coatHem.visible = spec.hasCoatHem;
+  }
+  if (rig.headgearMeshes) {
+    (Object.keys(rig.headgearMeshes) as HeadgearId[]).forEach((id) => {
+      rig.headgearMeshes![id].visible = id === spec.headgearId;
+    });
+  }
 }
 
 /**

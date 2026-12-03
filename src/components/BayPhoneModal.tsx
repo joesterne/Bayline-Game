@@ -25,11 +25,17 @@ import {
   WeaponId,
 } from '../game/types';
 
+import { FastTravelTab } from './FastTravelTab';
+
 interface BayPhoneModalProps {
   economy: EconomyState;
+  playerX: number;
+  playerZ: number;
+  district: string;
   activeTab: PhoneAppTab;
   onSelectTab: (tab: PhoneAppTab) => void;
   onMarkNewsRead: () => void;
+  onFastTravel: (destinationId: string) => void;
   onTrackMission: (missionId: string) => void;
   onClaimMission: (missionId: string) => void;
   onAdvanceDayMissions: () => void;
@@ -74,9 +80,13 @@ const Sparkline: React.FC<{ data: number[]; up: boolean }> = ({ data, up }) => {
 
 export const BayPhoneModal: React.FC<BayPhoneModalProps> = ({
   economy,
+  playerX,
+  playerZ,
+  district,
   activeTab,
   onSelectTab,
   onMarkNewsRead,
+  onFastTravel,
   onTrackMission,
   onClaimMission,
   onAdvanceDayMissions,
@@ -126,6 +136,7 @@ export const BayPhoneModal: React.FC<BayPhoneModalProps> = ({
 
   const tabs: { id: PhoneAppTab; label: string; badge?: number }[] = [
     { id: 'missions', label: 'Daily Missions', badge: claimableMissions },
+    { id: 'travel', label: 'Fast Travel' },
     { id: 'news', label: 'News Feed', badge: economy.unreadNewsCount },
     { id: 'badges', label: 'Badges', badge: unlockedBadgesCount },
     { id: 'careers', label: 'Tech Careers' },
@@ -516,6 +527,17 @@ export const BayPhoneModal: React.FC<BayPhoneModalProps> = ({
                 Courier &amp; Recon targets appear as a gold diamond on your San Francisco radar and a beacon in the city. New objectives roll automatically every midnight or via Next Day Briefing.
               </p>
             </div>
+          )}
+
+          {activeTab === 'travel' && (
+            <FastTravelTab
+              economy={economy}
+              playerX={playerX}
+              playerZ={playerZ}
+              currentDistrict={district}
+              onFastTravel={onFastTravel}
+              onOpenRealty={() => onSelectTab('realty')}
+            />
           )}
 
           {activeTab === 'news' && (

@@ -14,7 +14,9 @@ import {
   tickVitals,
   WEAPONS,
 } from './economy';
+import { recordNpcCombatEncounter } from './npcReputation';
 import {
+  applyHumanAppearanceToRig,
   ArticulatedHumanRig,
   createGoldenGateBridge,
   createHumanRig,
@@ -50,6 +52,7 @@ import {
   NpcChatTarget,
   NpcDialogueLine,
   PhotoModeSettings,
+  PlayerAppearance,
   VehicleModelId,
   WeaponId,
   WeatherState,
@@ -103,6 +106,12 @@ import {
   TrafficSpawnPlacement,
 } from './traffic';
 import { computeDistrictSoundscapeProfile } from './soundscape';
+import {
+  computeOutfitWeatherEffects,
+  HAIR_COLORS,
+  OUTFITS,
+  SKIN_TONES,
+} from './wardrobe';
 
 // Pre-allocated scratch math objects (Zero GC inside render loop)
 const _v1 = new THREE.Vector3();
@@ -255,6 +264,7 @@ export interface EngineCallbacks {
   onOpenCampus: (companyId: CompanyId) => void;
   onRestAtProperty: () => void;
   onToggleInventory: () => void;
+  onToggleCharacter?: () => void;
   onTogglePhone: () => void;
   onOpenNpcChat: (target: NpcChatTarget) => void;
   onTogglePause: () => void;
@@ -404,9 +414,10 @@ export class SanFranciscoEngine {
   private missionCheckAccum = 0;
   private disposed = false;
 
-  constructor(container: HTMLElement, callbacks: EngineCallbacks) {
+  constructor(container: HTMLElement, callbacks: EngineCallbacks, initialPhase: GamePhase = 'title') {
     this.container = container;
     this.callbacks = callbacks;
+    this.phase = initialPhase;
 
     this.isSoftwareGl = (() => {
       try {
@@ -801,7 +812,9 @@ export class SanFranciscoEngine {
     this.py = groundHeightAt(this.px, this.pz);
     this.playerRig.root.position.set(this.px, this.py, this.pz);
     this.playerRig.root.rotation.y = this.pyaw;
-    this.syncEquippedWeaponMesh(this.callbacks.getEconomy().inventory.equippedWeapon);
+    const initEco = this.callbacks.getEconomy();
+    this.syncEquippedWeaponMesh(initEco.inventory.equippedWeapon);
+    this.syncPlayerAppearance(initEco.appearance);
     this.scene.add(this.playerRig.root);
 
     // Initialize GTA over-the-shoulder camera behind player looking north (-Z)
@@ -1409,11 +1422,24 @@ export class SanFranciscoEngine {
   // ---- Public Control API ----
 
   public setPhase(phase: GamePhase): void {
+    const prevPhase = this.phase;
     this.phase = phase;
     if (phase === 'playing') {
       this.keysHeld.clear();
       this.keysJustPressed.clear();
       this.mouseFireHeld = false;
+      if (prevPhase === 'title') {
+        const sinY = Math.sin(this.camYaw);
+        const cosY = Math.cos(this.camYaw);
+        this.camPos.set(
+          this.px + sinY * 5.6 + cosY * 0.78,
+          this.py + 2.6,
+          this.pz + cosY * 5.6 - sinY * 0.78,
+        );
+        this.camLook.set(this.px - sinY * 14, this.py + 2.2, this.pz - cosY * 14);
+        this.camera.position.copy(this.camPos);
+        this.camera.lookAt(this.camLook);
+      }
     }
     if (phase !== 'playing' && document.pointerLockElement) {
       document.exitPointerLock?.();
@@ -1436,6 +1462,22 @@ export class SanFranciscoEngine {
     if (!this.playerRig) return;
     (Object.keys(this.playerRig.weaponMeshes) as WeaponId[]).forEach((id) => {
       this.playerRig.weaponMeshes[id].visible = id === weaponId;
+    });
+  }
+
+  public syncPlayerAppearance(appearance: PlayerAppearance): void {
+    if (!this.playerRig) return;
+    const outfit = OUTFITS[appearance.outfitId] ?? OUTFITS.commuter_hoodie;
+    const skin = SKIN_TONES[appearance.skinToneId] ?? SKIN_TONES.warm;
+    const hair = HAIR_COLORS[appearance.hairColorId] ?? HAIR_COLORS.obsidian;
+    applyHumanAppearanceToRig(this.playerRig, {
+      jacketHex: outfit.jacketHex,
+      pantsHex: outfit.pantsHex,
+      skinHex: skin.hex,
+      accentHex: outfit.accentHex,
+      hairHex: hair.hex,
+      headgearId: appearance.headgearId,
+      hasCoatHem: outfit.hasCoatHem,
     });
   }
 
@@ -1474,6 +1516,54 @@ export class SanFranciscoEngine {
     this.emitParticles(safe.x, groundHeightAt(safe.x, safe.z) + 0.8, safe.z, 18, 0x38bdf8, 5, 1.3);
   }
 
+  public fastTravelTo(x: number, z: number, yaw = Math.PI): void {
+    if (this.activeVehicle) {
+      this.activeVehicle = null;
+      this.playerRig.root.visible = true;
+    }
+    if (this.photoMode.active) {
+      this.photoMode = { ...this.photoMode, active: false, hideHud: false };
+      this.renderer.domElement.style.filter = 'none';
+      this.camera.rotation.z = 0;
+      this.camera.fov = 60;
+      this.camera.updateProjectionMatrix();
+    }
+
+    const safe = resolveWorldCollisions(x, z, 0.72);
+    this.px = safe.x;
+    this.pz = safe.z;
+    this.py = groundHeightAt(this.px, this.pz);
+    this.pvx = 0;
+    this.pvy = 0;
+    this.pvz = 0;
+    this.pyaw = yaw;
+    this.grounded = true;
+    this.playerRig.root.position.set(this.px, this.py, this.pz);
+    this.playerRig.root.rotation.y = this.pyaw;
+
+    this.camYaw = yaw + Math.PI;
+    this.camPitch = 0.14;
+    const sinY = Math.sin(this.camYaw);
+    const cosY = Math.cos(this.camYaw);
+    this.camPos.set(
+      this.px + sinY * 5.6 + cosY * 0.78,
+      this.py + 2.6,
+      this.pz + cosY * 5.6 - sinY * 0.78,
+    );
+    this.camLook.set(this.px - sinY * 14, this.py + 2.2, this.pz - cosY * 14);
+    this.camera.position.copy(this.camPos);
+    this.camera.lookAt(this.camLook);
+
+    this.emitParticles(this.px, this.py + 0.9, this.pz, 16, 0x38bdf8, 5, 1.15);
+    this.hudSyncAccum = 0;
+    if (this.phase === 'playing') {
+      this.emitHudSnapshot(null, false);
+    }
+    if (!this.disposed) {
+      this.postFx.render();
+    }
+  }
+
   public triggerCampusAlert(companyId: CompanyId): void {
     gameAudio.playAlarm();
     const wantedLevel = Math.max(1, this.callbacks.getEconomy().wantedLevel);
@@ -1510,8 +1600,11 @@ export class SanFranciscoEngine {
       }));
       gameAudio.playUiClick();
     }
-    // Emit immediate HUD snapshot so weather button updates without delay
-    this.hudSyncAccum = 0.2;
+    // Emit immediate HUD snapshot so weather button and HUD weather layer update without delay
+    this.hudSyncAccum = 0;
+    if (this.phase === 'playing') {
+      this.emitHudSnapshot(null, false);
+    }
   }
 
   public cycleWeather(): WeatherState {
@@ -1665,6 +1758,7 @@ export class SanFranciscoEngine {
       }
     }
     this.seedProceduralTrafficFleet();
+    this.syncPlayerAppearance(this.callbacks.getEconomy().appearance);
   }
 
   // ---- Input Binding ----
@@ -1691,11 +1785,18 @@ export class SanFranciscoEngine {
       }
       return;
     }
+    const target = e.target as HTMLElement | null;
+    const isTyping =
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      Boolean(target?.isContentEditable);
+
     if (code === 'F8' && this.phase === 'playing' && !this.overlayOpen) {
       e.preventDefault();
       this.togglePhotoMode();
       return;
     }
+    if (isTyping) return;
     if (code === 'KeyH' && this.phase === 'playing' && !this.overlayOpen && this.photoMode.active) {
       this.updatePhotoMode({ hideHud: !this.photoMode.hideHud });
       return;
@@ -1705,7 +1806,13 @@ export class SanFranciscoEngine {
       return;
     }
     if (code === 'KeyI' && this.phase === 'playing') {
+      e.preventDefault();
       this.callbacks.onToggleInventory();
+      return;
+    }
+    if (code === 'KeyC' && this.phase === 'playing') {
+      e.preventDefault();
+      this.callbacks.onToggleCharacter?.();
       return;
     }
     if (code === 'KeyN' && this.phase === 'playing' && !this.overlayOpen) {
@@ -1957,13 +2064,33 @@ export class SanFranciscoEngine {
       this.spawnTracer(origin.clone(), hitTargetPos.clone(), beamHex);
     }
 
-    // Firing a loud weapon alerts nearby corporate security
+    // Firing a loud weapon alerts nearby corporate security and spooks bystander witnesses
     if (wId === 'pistol' || wId === 'carbine' || wId === 'emp') {
       for (const g of this.guards) {
         if (g.state !== 'ko' && Math.hypot(g.x - this.px, g.z - this.pz) < 32) {
           g.alerted = true;
           if (g.state === 'patrol') g.state = 'chase';
         }
+      }
+      const witnessPeds = this.pedestrians.filter(
+        (ped) =>
+          ped !== hitPed &&
+          ped.physics.posture !== 'knocked_down' &&
+          Math.hypot(ped.x - this.px, ped.z - this.pz) < 10.5,
+      );
+      if (witnessPeds.length > 0) {
+        this.callbacks.updateEconomy((prev) => {
+          let next = prev;
+          for (const wp of witnessPeds) {
+            next = recordNpcCombatEncounter(next, {
+              npcId: wp.id,
+              speaker: wp.speaker,
+              role: 'civilian',
+              kind: 'witness_gunfire',
+            }).state;
+          }
+          return next;
+        });
       }
     }
 
@@ -2036,7 +2163,13 @@ export class SanFranciscoEngine {
               { id: Date.now(), text: `Security neutralized (+$${bounty} · +12 XP · +15 Rep)`, tone: 'cash', createdAt: Date.now() },
             ],
           };
-          const crimeRes = applyCrimeHeat(withBounty, 'neutralize_guard');
+          const withNpcRep = recordNpcCombatEncounter(withBounty, {
+            npcId: hitGuard.id,
+            speaker: `${TECH_COMPANIES[hitGuard.companyId].name} Security`,
+            role: 'guard',
+            kind: 'ko',
+          }).state;
+          const crimeRes = applyCrimeHeat(withNpcRep, 'neutralize_guard');
           escalated = crimeRes.escalated;
           newWantedLevel = crimeRes.wantedLevel;
           return recordMissionAction(crimeRes.state, { type: 'neutralize_guard' });
@@ -2050,6 +2183,17 @@ export class SanFranciscoEngine {
         if (impact.knockedDown) {
           this.fovPunch = Math.max(this.fovPunch, 2.5);
         }
+        const guardSpeaker = `${TECH_COMPANIES[hitGuard.companyId].name} Security`;
+        const hitKind = impact.knockedDown ? 'knockdown' : 'hit';
+        this.callbacks.updateEconomy(
+          (prev) =>
+            recordNpcCombatEncounter(prev, {
+              npcId: hitGuard.id,
+              speaker: guardSpeaker,
+              role: 'guard',
+              kind: hitKind,
+            }).state,
+        );
       }
     } else if (hitPolice) {
       hitPolice.hp -= weapon.damage;
@@ -2097,6 +2241,7 @@ export class SanFranciscoEngine {
 
       let escalated = false;
       let newWantedLevel = 0;
+      const policeSpeaker = hitPolice.heavySwat ? 'SFPD Tactical' : 'SFPD Officer';
       if (isKill) {
         hitPolice.state = 'ko';
         hitPolice.stateTimer = 11.0;
@@ -2105,21 +2250,34 @@ export class SanFranciscoEngine {
         this.trauma = Math.min(1, this.trauma + 0.38);
         this.fovPunch = Math.max(this.fovPunch, 3.6);
         this.callbacks.updateEconomy((prev) => {
-          const crimeRes = applyCrimeHeat(
+          const withNpcRep = recordNpcCombatEncounter(
             {
               ...prev,
               guardsNeutralized: prev.guardsNeutralized + 1,
             },
-            'neutralize_police',
-          );
+            {
+              npcId: hitPolice.id,
+              speaker: policeSpeaker,
+              role: 'police',
+              kind: 'ko',
+            },
+          ).state;
+          const crimeRes = applyCrimeHeat(withNpcRep, 'neutralize_police');
           escalated = crimeRes.escalated;
           newWantedLevel = crimeRes.wantedLevel;
           return crimeRes.state;
         });
       } else {
         this.hitstopTimer = impact.knockedDown ? 0.052 : 0.032;
+        const policeHitKind = impact.knockedDown ? 'knockdown' : 'hit';
         this.callbacks.updateEconomy((prev) => {
-          const crimeRes = applyCrimeHeat(prev, 'assault_officer');
+          const withNpcRep = recordNpcCombatEncounter(prev, {
+            npcId: hitPolice.id,
+            speaker: policeSpeaker,
+            role: 'police',
+            kind: policeHitKind,
+          }).state;
+          const crimeRes = applyCrimeHeat(withNpcRep, 'assault_officer');
           escalated = crimeRes.escalated;
           newWantedLevel = crimeRes.wantedLevel;
           return crimeRes.state;
@@ -2168,8 +2326,15 @@ export class SanFranciscoEngine {
 
       let escalated = false;
       let newWantedLevel = 0;
+      const pedHitKind = impact.knockedDown ? 'knockdown' : 'hit';
       this.callbacks.updateEconomy((prev) => {
-        const crimeRes = applyCrimeHeat(prev, 'assault_civilian');
+        const withNpcRep = recordNpcCombatEncounter(prev, {
+          npcId: hitPed.id,
+          speaker: hitPed.speaker,
+          role: 'civilian',
+          kind: pedHitKind,
+        }).state;
+        const crimeRes = applyCrimeHeat(withNpcRep, 'assault_civilian');
         escalated = crimeRes.escalated;
         newWantedLevel = crimeRes.wantedLevel;
         return crimeRes.state;
@@ -2391,7 +2556,8 @@ export class SanFranciscoEngine {
   }
 
   private triggerNpcDialogue(candidate: DialogueCandidate, wantedLevel: number, district: string): void {
-    const newsImpact = computeCityNewsImpact(this.callbacks.getEconomy().newsFeed);
+    const eco = this.callbacks.getEconomy();
+    const newsImpact = computeCityNewsImpact(eco.newsFeed);
     const line = selectContextualNpcDialogue({
       npcId: candidate.id,
       speaker: candidate.speaker,
@@ -2400,6 +2566,7 @@ export class SanFranciscoEngine {
       wantedLevel,
       weather: this.weatherState,
       newsMood: newsImpact.npcMood,
+      npcReputation: eco.npcReputations[candidate.id],
       lastLineText: this.lastDialogueText,
     });
     this.activeDialogue = line;
@@ -2592,7 +2759,7 @@ export class SanFranciscoEngine {
     if (this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight')) strafe += 1;
     if (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft')) strafe -= 1;
     if (this.keysHeld.has('KeyE') || this.keysHeld.has('Space')) vert += 1;
-    if (this.keysHeld.has('KeyQ') || this.keysHeld.has('KeyC')) vert -= 1;
+    if (this.keysHeld.has('KeyQ') || this.keysHeld.has('KeyZ')) vert -= 1;
 
     const sinY = Math.sin(this.photoCamYaw);
     const cosY = Math.cos(this.photoCamYaw);
@@ -2715,9 +2882,8 @@ export class SanFranciscoEngine {
       return;
     }
 
-    // Camera keyboard orbit (Q / C)
+    // Camera keyboard orbit (Q) + mouse drag
     if (this.keysHeld.has('KeyQ')) this.camYaw += 2.1 * dt;
-    if (this.keysHeld.has('KeyC')) this.camYaw -= 2.1 * dt;
 
     const prompt = this.handleInteractions();
 
@@ -2778,7 +2944,8 @@ export class SanFranciscoEngine {
     }
 
     const liveEconomy = this.callbacks.getEconomy();
-    const visionMult = this.blendedWeather.guardVisionMultiplier;
+    const liveOutfitFx = computeOutfitWeatherEffects(liveEconomy.appearance.outfitId, this.weatherState);
+    const visionMult = this.blendedWeather.guardVisionMultiplier * liveOutfitFx.stealthVisibilityMultiplier;
     const liveWantedTier = getWantedTier(liveEconomy.wantedLevel);
     const livePoliceSight = Math.max(24, liveWantedTier.detectionRange * 0.55) * visionMult;
     const nearAlertGuard = this.guards.some(
@@ -2799,7 +2966,11 @@ export class SanFranciscoEngine {
 
     this.callbacks.updateEconomy((prev) => {
       let next = prev;
-      const nextVitals = tickVitals(prev.vitals, dt, isSprinting, isMoving);
+      const outfitFx = computeOutfitWeatherEffects(prev.appearance.outfitId, this.weatherState);
+      const nextVitals = tickVitals(prev.vitals, dt, isSprinting, isMoving, {
+        staminaDrainMultiplier: outfitFx.staminaDrainMultiplier,
+        staminaRegenMultiplier: outfitFx.staminaRegenMultiplier,
+      });
       // Wanted Heat holds while pursued closely by SFPD patrols or alert guards; decays once evaded
       const decayRes = tickWantedDecay(
         prev.wantedHeat,
@@ -2924,13 +3095,14 @@ export class SanFranciscoEngine {
     if (this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight')) inputX += 1;
 
     const eco = this.callbacks.getEconomy();
+    const outfitFx = computeOutfitWeatherEffects(eco.appearance.outfitId, this.weatherState);
     const isMoving = inputX !== 0 || inputZ !== 0;
     const wantsSprint =
       (this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight')) &&
       isMoving &&
       eco.vitals.stamina > 2;
 
-    const maxSpeed = wantsSprint ? 12.6 : 7.0;
+    const maxSpeed = (wantsSprint ? 12.6 : 7.0) * outfitFx.moveSpeedMultiplier;
 
     if (isMoving) {
       const len = Math.hypot(inputX, inputZ);
@@ -3219,6 +3391,16 @@ export class SanFranciscoEngine {
           this.hitstopTimer = 0.04;
           this.trauma = Math.min(1, this.trauma + 0.25);
           this.emitParticles(g.x, g.y + 1, g.z, 16, 0xef4444, 7);
+          const guardSpeaker = `${TECH_COMPANIES[g.companyId].name} Security`;
+          this.callbacks.updateEconomy(
+            (prev) =>
+              recordNpcCombatEncounter(prev, {
+                npcId: g.id,
+                speaker: guardSpeaker,
+                role: 'guard',
+                kind: 'ko',
+              }).state,
+          );
         }
       }
     }
@@ -3480,7 +3662,8 @@ export class SanFranciscoEngine {
       const dz = this.pz - g.z;
       const distToPlayer = Math.hypot(dx, dz);
 
-      const visionMult = this.blendedWeather.guardVisionMultiplier;
+      const outfitFx = computeOutfitWeatherEffects(economy.appearance.outfitId, this.weatherState);
+      const visionMult = this.blendedWeather.guardVisionMultiplier * outfitFx.stealthVisibilityMultiplier;
       const guardSpeedMult = this.blendedWeather.guardSpeedMultiplier;
       const newsSuspicion = computeCityNewsImpact(economy.newsFeed).guardSuspicionMultiplier;
       const alertRange = 26 * visionMult * newsSuspicion;
@@ -3676,7 +3859,8 @@ export class SanFranciscoEngine {
     const economy = this.callbacks.getEconomy();
     const wantedLevel = economy.wantedLevel;
     const tier = getWantedTier(wantedLevel);
-    const visionMult = this.blendedWeather.guardVisionMultiplier;
+    const outfitFx = computeOutfitWeatherEffects(economy.appearance.outfitId, this.weatherState);
+    const visionMult = this.blendedWeather.guardVisionMultiplier * outfitFx.stealthVisibilityMultiplier;
     const speedWeatherMult = this.blendedWeather.guardSpeedMultiplier;
     const trafficWeatherMult = this.blendedWeather.trafficSpeedMultiplier;
 
@@ -3952,8 +4136,10 @@ export class SanFranciscoEngine {
   }
 
   private damagePlayer(amount: number): void {
-    // Vehicle chassis mitigates half damage while driving
-    const finalDmg = this.activeVehicle ? amount * 0.45 : amount;
+    // Vehicle chassis mitigates half damage while driving; outfit weather protection scales incoming hits
+    const eco = this.callbacks.getEconomy();
+    const outfitFx = computeOutfitWeatherEffects(eco.appearance.outfitId, this.weatherState);
+    const finalDmg = (this.activeVehicle ? amount * 0.45 : amount) * outfitFx.damageTakenMultiplier;
     this.playerHitFlash = 0.14;
     this.trauma = Math.min(1, this.trauma + 0.42);
     gameAudio.playHit(true);
@@ -3961,7 +4147,7 @@ export class SanFranciscoEngine {
 
     let defeated = false;
     this.callbacks.updateEconomy((prev) => {
-      const nextVitals = applyDamage(prev.vitals, finalDmg);
+      const nextVitals = applyDamage(prev.vitals, finalDmg, 1);
       if (nextVitals.hp <= 0) defeated = true;
       return {
         ...prev,
