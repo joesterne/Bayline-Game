@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { PHOTO_FILTER_PRESETS } from '../game/combatFeedback';
-import { formatMoney, WEAPONS } from '../game/economy';
-import { EconomyState, HudSnapshot, PhotoModeSettings, WeaponId } from '../game/types';
+import { formatMoney, TECH_COMPANIES, WEAPONS } from '../game/economy';
+import { CompanyId, EconomyState, HudSnapshot, PhotoModeSettings, WeaponId } from '../game/types';
 import { getHudWeatherTheme, WEATHER_PROFILES } from '../game/weather';
 import { computeOutfitWeatherEffects, OUTFITS } from '../game/wardrobe';
 import { Minimap } from './Minimap';
+import { TouchActionType, TouchControlsOverlay } from './TouchControlsOverlay';
 import { WantedLevelIndicator } from './WantedLevelIndicator';
 import { WeatherHudLayer } from './WeatherHudLayer';
 
@@ -12,6 +13,14 @@ interface GameHudProps {
   economy: EconomyState;
   hud: HudSnapshot;
   muted: boolean;
+  touchUiEnabled: boolean;
+  onToggleTouchUi: () => void;
+  onTouchMove: (x: number, y: number, autoSprint: boolean) => void;
+  onTouchAction: (action: TouchActionType, active: boolean) => void;
+  onTouchJumpStart: () => void;
+  onTouchJumpEnd: () => void;
+  onTouchInteract: () => void;
+  onCycleWeapon: () => void;
   onEquipWeapon: (w: WeaponId) => void;
   onOpenInventory: () => void;
   onOpenCharacter: () => void;
@@ -21,6 +30,10 @@ interface GameHudProps {
   onTogglePhotoMode: () => void;
   onUpdatePhotoMode: (patch: Partial<PhotoModeSettings>) => void;
   onCapturePhoto: () => void;
+  onRecallDrone: () => void;
+  onPulseDroneScan: () => void;
+  onFlyDroneToCampus: (companyId: CompanyId) => void;
+  onToggleDroneThermal: () => void;
   onToggleMute: () => void;
   onPause: () => void;
 }
@@ -38,6 +51,14 @@ export const GameHud: React.FC<GameHudProps> = ({
   economy,
   hud,
   muted,
+  touchUiEnabled,
+  onToggleTouchUi,
+  onTouchMove,
+  onTouchAction,
+  onTouchJumpStart,
+  onTouchJumpEnd,
+  onTouchInteract,
+  onCycleWeapon,
   onEquipWeapon,
   onOpenInventory,
   onOpenCharacter,
@@ -47,11 +68,16 @@ export const GameHud: React.FC<GameHudProps> = ({
   onTogglePhotoMode,
   onUpdatePhotoMode,
   onCapturePhoto,
+  onRecallDrone,
+  onPulseDroneScan,
+  onFlyDroneToCampus,
+  onToggleDroneThermal,
   onToggleMute,
   onPause,
 }) => {
   const [ghostHp, setGhostHp] = useState(economy.vitals.hp);
   const [ghostStamina, setGhostStamina] = useState(economy.vitals.stamina);
+  const [mobileMapOpen, setMobileMapOpen] = useState(false);
 
   const ownedPropertyIds = useMemo(
     () => new Set(economy.properties.filter((p) => p.owned).map((p) => p.id)),
@@ -87,7 +113,25 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   if (photoActive) {
     return (
-      <div className="fixed inset-0 z-10 pointer-events-none select-none">
+      <div
+        data-testid="photo-hud"
+        data-touch-ui={touchUiEnabled ? '1' : '0'}
+        className="fixed inset-0 z-10 pointer-events-none select-none"
+      >
+        {touchUiEnabled && (
+          <TouchControlsOverlay
+            economy={economy}
+            hud={hud}
+            panelBg="rgba(10, 14, 22, 0.88)"
+            panelBorder="rgba(255, 255, 255, 0.2)"
+            onTouchMove={onTouchMove}
+            onTouchAction={onTouchAction}
+            onTouchJumpStart={onTouchJumpStart}
+            onTouchJumpEnd={onTouchJumpEnd}
+            onTouchInteract={onTouchInteract}
+            onCycleWeapon={onCycleWeapon}
+          />
+        )}
         {hud.photoMode.hideHud ? (
           <div className="fixed bottom-5 right-5 flex items-center gap-2 pointer-events-auto">
             <button
@@ -214,10 +258,470 @@ export const GameHud: React.FC<GameHudProps> = ({
     );
   }
 
+  if (hud.droneMode.active) {
+    const dm = hud.droneMode;
+    const isThermal = dm.thermalMode;
+    const spottedTotal = Object.keys(economy.recon.spottedGuards).length;
+    const scoutedCampusesTotal = Object.values(economy.recon.scoutedCampuses).filter((c) => c?.scouted).length;
+    const batteryColor = dm.battery <= 20 ? '#f59e0b' : isThermal ? '#fb923c' : '#22d3ee';
+
+    return (
+      <div
+        data-testid="drone-recon-hud"
+        data-drone-thermal={isThermal ? '1' : '0'}
+        data-touch-ui={touchUiEnabled ? '1' : '0'}
+        className="fixed inset-0 z-10 pointer-events-none select-none"
+      >
+        {/* Thermal FLIR Camera Optical Filter Layer (Zero backdrop-blur) */}
+        {isThermal && (
+          <div
+            data-testid="drone-thermal-filter-overlay"
+            aria-hidden="true"
+            className="fixed inset-0 pointer-events-none"
+            style={{
+              backgroundColor: 'rgba(8, 28, 72, 0.24)',
+              backgroundImage:
+                'radial-gradient(circle at 50% 50%, rgba(12, 34, 84, 0.05) 40%, rgba(6, 20, 56, 0.42) 86%, rgba(3, 10, 28, 0.64) 100%), repeating-linear-gradient(0deg, rgba(56, 189, 248, 0.05) 0px, rgba(56, 189, 248, 0.05) 1px, transparent 1px, transparent 4px)',
+            }}
+          />
+        )}
+
+        {/* Crisp Tactical Optical / Thermal Frame (Zero backdrop-blur) */}
+        <div
+          className="fixed inset-3 pointer-events-none transition-colors duration-200"
+          style={{
+            border: isThermal
+              ? '1px solid rgba(251, 146, 60, 0.58)'
+              : '1px solid rgba(34, 211, 238, 0.3)',
+            boxShadow: isThermal
+              ? 'inset 0 0 78px rgba(30, 58, 138, 0.32)'
+              : 'inset 0 0 65px rgba(8, 51, 68, 0.28)',
+          }}
+        />
+
+        {/* Center Thermal Targeting Reticle when FLIR mode is active */}
+        {isThermal && (
+          <svg
+            aria-hidden="true"
+            className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none opacity-60"
+            width="92"
+            height="92"
+            viewBox="0 0 92 92"
+          >
+            <circle cx="46" cy="46" r="24" fill="none" stroke="#fb923c" strokeWidth="1" strokeDasharray="4 4" />
+            <line x1="46" y1="8" x2="46" y2="20" stroke="#38bdf8" strokeWidth="1.2" />
+            <line x1="46" y1="72" x2="46" y2="84" stroke="#38bdf8" strokeWidth="1.2" />
+            <line x1="8" y1="46" x2="20" y2="46" stroke="#38bdf8" strokeWidth="1.2" />
+            <line x1="72" y1="46" x2="84" y2="46" stroke="#38bdf8" strokeWidth="1.2" />
+          </svg>
+        )}
+
+        {/* World-Projected Live Guard Threat Markers */}
+        <div data-testid="drone-guard-markers" className="fixed inset-0 pointer-events-none overflow-hidden">
+          {hud.droneGuardMarkers.map((m) => {
+            const thermalHighlight = isThermal;
+            const throughWall = Boolean(m.occluded || m.hidden);
+            return (
+              <div
+                key={m.id}
+                data-testid={`drone-guard-marker-${m.id}`}
+                data-spotted={m.spotted ? '1' : '0'}
+                data-occluded={m.occluded ? '1' : '0'}
+                data-hidden={m.hidden ? '1' : '0'}
+                className={`absolute -translate-x-1/2 -translate-y-1/2 flex ${throughWall ? 'flex-col-reverse' : 'flex-col'} items-center gap-0.5`}
+                style={{
+                  left: `${m.screenX.toFixed(2)}%`,
+                  top: `${m.screenY.toFixed(2)}%`,
+                }}
+              >
+                <div
+                  className="px-2 py-0.5 flex items-center gap-1.5 text-[10px] font-mono-num font-bold whitespace-nowrap"
+                  style={{
+                    backgroundColor: m.alerted
+                      ? 'rgba(127, 29, 29, 0.92)'
+                      : thermalHighlight
+                        ? 'rgba(67, 20, 7, 0.92)'
+                        : m.spotted
+                          ? 'rgba(8, 51, 68, 0.9)'
+                          : 'rgba(15, 23, 42, 0.85)',
+                    border: m.alerted
+                      ? '1px solid rgba(248, 113, 113, 0.9)'
+                      : thermalHighlight
+                        ? '1px solid rgba(251, 146, 60, 0.9)'
+                        : m.spotted
+                          ? '1px solid rgba(34, 211, 238, 0.85)'
+                          : '1px solid rgba(148, 163, 184, 0.5)',
+                    color: m.alerted
+                      ? '#fecaca'
+                      : thermalHighlight
+                        ? '#fed7aa'
+                        : m.spotted
+                          ? '#a5f3fc'
+                          : '#e2e8f0',
+                  }}
+                >
+                  <span>{m.spotted || thermalHighlight ? m.label : 'UNSCANNED CONTACT'}</span>
+                  {thermalHighlight && throughWall && (
+                    <span className="text-amber-300">· THROUGH WALL</span>
+                  )}
+                  <span className="text-slate-300">{m.distanceMeters}m</span>
+                </div>
+                <div className="w-16 h-1 bg-slate-950/90 border border-white/15 overflow-hidden">
+                  <div
+                    className="h-full"
+                    style={{
+                      width: `${m.hpPct}%`,
+                      backgroundColor: m.alerted
+                        ? '#ef4444'
+                        : thermalHighlight
+                          ? '#fb923c'
+                          : '#22d3ee',
+                    }}
+                  />
+                </div>
+                <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                  <polygon
+                    points="8,1 15,8 8,15 1,8"
+                    fill="none"
+                    stroke={
+                      m.alerted
+                        ? '#ef4444'
+                        : thermalHighlight
+                          ? '#fb923c'
+                          : m.spotted
+                            ? '#22d3ee'
+                            : '#94a3b8'
+                    }
+                    strokeWidth="1.6"
+                  />
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r="2.2"
+                    fill={
+                      m.alerted
+                        ? '#ef4444'
+                        : thermalHighlight
+                          ? '#fde047'
+                          : m.spotted
+                            ? '#22d3ee'
+                            : '#94a3b8'
+                    }
+                  />
+                </svg>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* World-Projected Security Laser Grid Markers (Highlighted Through Walls in Thermal Mode) */}
+        {hud.droneLaserMarkers.length > 0 && (
+          <div data-testid="drone-laser-markers" className="fixed inset-0 pointer-events-none overflow-hidden">
+            {hud.droneLaserMarkers.map((lg) => (
+              <div
+                key={lg.id}
+                data-testid={`drone-laser-marker-${lg.id}`}
+                data-occluded={lg.occluded ? '1' : '0'}
+                className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center gap-0.5"
+                style={{
+                  left: `${lg.screenX.toFixed(2)}%`,
+                  top: `${lg.screenY.toFixed(2)}%`,
+                }}
+              >
+                <div
+                  className="px-2 py-0.5 flex items-center gap-1.5 text-[10px] font-mono-num font-bold whitespace-nowrap"
+                  style={{
+                    backgroundColor: 'rgba(76, 5, 25, 0.92)',
+                    border: '1px solid rgba(251, 113, 133, 0.92)',
+                    color: '#ffe4e6',
+                  }}
+                >
+                  <span>{lg.label}</span>
+                  <span className="text-rose-300">{lg.beamCount} BEAMS</span>
+                  {lg.occluded && <span className="text-amber-300">· THROUGH WALL</span>}
+                  <span className="text-slate-300">{lg.distanceMeters}m</span>
+                </div>
+                <svg width="20" height="16" viewBox="0 0 20 16" aria-hidden="true">
+                  <rect x="1" y="1" width="18" height="14" fill="rgba(76,5,25,0.45)" stroke="#fb7185" strokeWidth="1.2" />
+                  <line x1="2" y1="5" x2="18" y2="5" stroke="#ff2a6d" strokeWidth="1.3" />
+                  <line x1="2" y1="8" x2="18" y2="8" stroke="#ff2a6d" strokeWidth="1.3" />
+                  <line x1="2" y1="11" x2="18" y2="11" stroke="#ff2a6d" strokeWidth="1.3" />
+                </svg>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* TOP TELEMETRY BAR + NOTIFICATIONS */}
+        <div className="fixed top-5 left-5 right-5 flex flex-wrap items-start justify-between gap-3">
+          <div className="flex flex-col gap-2 max-w-xl">
+            <div
+              data-testid="drone-hud-topbar"
+              className="px-4 py-2.5 flex flex-wrap items-center gap-4"
+              style={{
+                backgroundColor: isThermal ? 'rgba(6, 12, 26, 0.94)' : 'rgba(8, 15, 26, 0.92)',
+                border: isThermal
+                  ? '1px solid rgba(251, 146, 60, 0.52)'
+                  : '1px solid rgba(34, 211, 238, 0.42)',
+                boxShadow: '0 10px 28px rgba(0,0,0,0.55)',
+              }}
+            >
+              <div className="flex items-center gap-2">
+                <span
+                  className={`w-2 h-2 shrink-0 ${isThermal ? 'bg-orange-400' : 'bg-cyan-400'}`}
+                  aria-hidden="true"
+                />
+                <span className="font-display text-lg font-bold tracking-wide text-white uppercase">
+                  {isThermal ? 'SkyPulse FLIR Thermal' : 'SkyPulse Recon'}
+                </span>
+                <span className={`text-xs font-mono-num ${isThermal ? 'text-orange-300' : 'text-cyan-300'}`}>
+                  {hud.district}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 font-mono-num text-xs">
+                <span className="text-slate-400">BAT</span>
+                <div className="w-20 h-2 bg-slate-900 border border-white/10 overflow-hidden">
+                  <div
+                    className="h-full"
+                    style={{ width: `${Math.max(0, Math.min(100, dm.battery))}%`, backgroundColor: batteryColor }}
+                  />
+                </div>
+                <span className="font-bold" style={{ color: batteryColor }}>
+                  {dm.battery}%
+                </span>
+              </div>
+
+              <div className="flex items-center gap-3 font-mono-num text-xs text-slate-300">
+                <span>ALT {dm.altitudeMeters}m</span>
+                <span>RNG {dm.distanceFromPlayerMeters}/{dm.maxRangeMeters}m</span>
+                <span>SCAN {dm.scanRadiusMeters}m</span>
+                <span className={isThermal ? 'text-orange-300 font-bold' : 'text-slate-400'}>
+                  {isThermal ? 'OPTICS: FLIR X-RAY' : 'OPTICS: DAYLIGHT'}
+                </span>
+              </div>
+            </div>
+
+            {isThermal && (
+              <div
+                data-testid="drone-thermal-legend"
+                className="px-3 py-1.5 flex flex-wrap items-center gap-4 text-[11px] font-mono-num"
+                style={{
+                  backgroundColor: 'rgba(6, 12, 26, 0.92)',
+                  border: '1px solid rgba(251, 146, 60, 0.4)',
+                }}
+              >
+                <span className="text-slate-300 uppercase tracking-wider font-bold">Thermal Spectrum</span>
+                <span className="flex items-center gap-1.5 text-sky-300">
+                  <span className="w-2.5 h-2.5 bg-sky-800 border border-sky-400/50" />
+                  Cold Structure
+                </span>
+                <span className="flex items-center gap-1.5 text-orange-300 font-semibold">
+                  <span className="w-2.5 h-2.5 bg-orange-500 border border-yellow-300" />
+                  Guard Heat (Through Walls)
+                </span>
+                <span className="flex items-center gap-1.5 text-rose-300 font-semibold">
+                  <span className="w-2.5 h-2.5 bg-rose-500 border border-rose-300" />
+                  Laser Grids ({dm.laserGridsDetected})
+                </span>
+              </div>
+            )}
+
+            {economy.notifications.slice(-2).map((n) => (
+              <div
+                key={n.id}
+                className="px-3 py-1.5 text-xs font-medium leading-snug"
+                style={{
+                  backgroundColor:
+                    n.tone === 'secret'
+                      ? 'rgba(12, 54, 78, 0.94)'
+                      : n.tone === 'alert'
+                        ? 'rgba(127, 29, 29, 0.92)'
+                        : 'rgba(11, 16, 26, 0.9)',
+                  border: '1px solid rgba(34, 211, 238, 0.3)',
+                  color: '#f1f5f9',
+                }}
+              >
+                {n.text}
+              </div>
+            ))}
+          </div>
+
+          {/* TOP-RIGHT: Recon Intel Summary + Quick Campus Recon Vectors */}
+          <div className="flex flex-col items-end gap-2 pointer-events-auto">
+            <div
+              className="px-3.5 py-2 flex items-center gap-4 font-mono-num text-xs"
+              style={{
+                backgroundColor: isThermal ? 'rgba(6, 12, 26, 0.94)' : 'rgba(8, 15, 26, 0.92)',
+                border: isThermal
+                  ? '1px solid rgba(251, 146, 60, 0.45)'
+                  : '1px solid rgba(34, 211, 238, 0.36)',
+              }}
+            >
+              <span className="text-slate-200">
+                Campuses Scouted: <strong className="text-cyan-300">{scoutedCampusesTotal}/4</strong>
+              </span>
+              <span className="text-slate-200">
+                Guards Tagged: <strong className="text-amber-300">{spottedTotal}</strong>
+              </span>
+              {isThermal && (
+                <span className="text-slate-200">
+                  Laser Grids: <strong className="text-rose-400">{dm.laserGridsDetected}</strong>
+                </span>
+              )}
+            </div>
+
+            <div
+              data-testid="drone-campus-vectors"
+              className="p-2 flex flex-col gap-1.5 w-60"
+              style={{
+                backgroundColor: 'rgba(8, 15, 26, 0.9)',
+                border: '1px solid rgba(255,255,255,0.14)',
+              }}
+            >
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1">
+                Campus Recon Vectors
+              </div>
+              {Object.values(TECH_COMPANIES).map((c) => {
+                const scouted = Boolean(economy.recon.scoutedCampuses[c.id]?.scouted);
+                const taggedHere = Object.values(economy.recon.spottedGuards).filter(
+                  (g) => g.companyId === c.id,
+                ).length;
+                const dist = Math.round(Math.hypot(c.x - dm.droneX, c.z - dm.droneZ));
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    tabIndex={-1}
+                    data-testid={`drone-fly-${c.id}`}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      onFlyDroneToCampus(c.id);
+                    }}
+                    className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-left text-xs transition-colors bg-slate-900/90 hover:bg-cyan-950/80 border border-white/10 cursor-pointer"
+                  >
+                    <span className="font-semibold text-white truncate">{c.name}</span>
+                    <span className="font-mono-num text-[10px] shrink-0">
+                      {scouted ? (
+                        <span className="text-emerald-400 font-bold">
+                          SCOUTED ({taggedHere})
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">{dist}m</span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* BOTTOM-RIGHT: Live Minimap during Drone Flight (lifted cleanly above Touch elevation buttons) */}
+        <div
+          className={`fixed right-5 pointer-events-auto ${
+            touchUiEnabled ? 'bottom-[244px] hidden sm:block' : 'bottom-24'
+          }`}
+        >
+          <Minimap
+            hud={hud}
+            ownedPropertyIds={ownedPropertyIds}
+            secretsCount={economy.inventory.secrets.length}
+            wantedLevel={economy.wantedLevel}
+          />
+        </div>
+
+        {/* Mode-Adaptive Drone Touch Flight & Elevation Controls */}
+        {touchUiEnabled && (
+          <TouchControlsOverlay
+            economy={economy}
+            hud={hud}
+            panelBg="rgba(8, 15, 26, 0.88)"
+            panelBorder={isThermal ? 'rgba(251, 146, 60, 0.52)' : 'rgba(34, 211, 238, 0.42)'}
+            onTouchMove={onTouchMove}
+            onTouchAction={onTouchAction}
+            onTouchJumpStart={onTouchJumpStart}
+            onTouchJumpEnd={onTouchJumpEnd}
+            onTouchInteract={onTouchInteract}
+            onCycleWeapon={onCycleWeapon}
+          />
+        )}
+
+        {/* BOTTOM CONTROL DOCK */}
+        <div
+          data-testid="drone-hud-controls"
+          className="fixed bottom-4 sm:bottom-5 left-1/2 -translate-x-1/2 w-[min(95vw,940px)] px-3 sm:px-4 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 pointer-events-auto"
+          style={{
+            backgroundColor: isThermal ? 'rgba(6, 12, 26, 0.95)' : 'rgba(8, 15, 26, 0.94)',
+            border: isThermal
+              ? '1px solid rgba(251, 146, 60, 0.52)'
+              : '1px solid rgba(34, 211, 238, 0.42)',
+            boxShadow: '0 14px 36px rgba(0,0,0,0.68)',
+          }}
+        >
+          <div className="flex flex-col gap-0.5">
+            <span className={`text-xs font-bold uppercase tracking-wider ${isThermal ? 'text-orange-300' : 'text-cyan-300'}`}>
+              {dm.nearestCampusName
+                ? `Nearest Target: ${dm.nearestCampusName} (${dm.nearestCampusDistance}m)`
+                : 'Aerial Recon Active'}
+            </span>
+            <span className="text-[11px] font-mono-num text-slate-300">
+              WASD Fly · E / Space Ascend · Q / Z Descend · Drag Orbit · T Thermal · F Pulse · Esc Recall
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="drone-thermal-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleDroneThermal();
+              }}
+              className={`px-3.5 py-2 text-xs font-bold uppercase tracking-wide transition-colors cursor-pointer whitespace-nowrap ${
+                isThermal
+                  ? 'bg-orange-600 hover:bg-orange-500 text-white border border-amber-300/60'
+                  : 'bg-slate-800 hover:bg-orange-950/80 text-orange-200 border border-orange-400/35'
+              }`}
+            >
+              {isThermal ? 'Thermal: ON [T]' : 'Thermal Mode [T]'}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="drone-pulse-scan-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onPulseDroneScan();
+              }}
+              className="px-3.5 py-2 text-xs font-bold uppercase tracking-wide bg-cyan-600 hover:bg-cyan-500 text-white transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Scan Pulse [F]
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="drone-recall-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onRecallDrone();
+              }}
+              className="px-3.5 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-white/15 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Recall Drone [Esc]
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       data-testid="game-hud"
       data-weather-theme={hud.weather}
+      data-touch-ui={touchUiEnabled ? '1' : '0'}
       className="fixed inset-0 z-10 pointer-events-none select-none"
     >
       {/* Procedural Canvas 2D Weather Effect Layer (falling rain & droplets, drifting coastal fog vignette, clear motes) */}
@@ -314,18 +818,18 @@ export const GameHud: React.FC<GameHudProps> = ({
       )}
 
       {/* TOP-LEFT: Quiet District, Clock & Weather Readout + Transient Notifications */}
-      <div className="fixed top-5 left-5 flex flex-col gap-2.5 max-w-xs">
-        <div className="flex items-baseline gap-2.5 hud-text-shadow">
-          <span className="font-display text-2xl font-bold tracking-wide text-white uppercase">
+      <div className="fixed top-3 left-3 sm:top-5 sm:left-5 flex flex-col gap-2 max-w-[168px] sm:max-w-xs">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 hud-text-shadow">
+          <span className="font-display text-lg sm:text-2xl font-bold tracking-wide text-white uppercase leading-tight">
             {hud.district}
           </span>
-          <span className="font-mono-num text-xs text-slate-200/90">
+          <span className="font-mono-num text-[11px] sm:text-xs text-slate-200/90">
             {formatClock(economy.gameTimeMinutes)}
           </span>
-          <span className="text-slate-300/70 text-xs" aria-hidden="true">·</span>
+          <span className="text-slate-300/70 text-xs hidden sm:inline" aria-hidden="true">·</span>
           <span
             data-testid="hud-weather-label"
-            className="text-xs font-semibold transition-colors duration-300"
+            className="text-[11px] sm:text-xs font-semibold transition-colors duration-300"
             style={{ color: weatherTheme.weatherLabelColor }}
           >
             {WEATHER_PROFILES[hud.weather].label}
@@ -415,9 +919,9 @@ export const GameHud: React.FC<GameHudProps> = ({
       </div>
 
       {/* TOP-RIGHT: Cash, Wanted Stars, Weapon & Compact Utility Buttons */}
-      <div className="fixed top-5 right-5 flex flex-col items-end gap-2.5">
-        {/* Utility Action Strip */}
-        <div className="flex items-center gap-1.5 pointer-events-auto">
+      <div className="fixed top-3 right-3 sm:top-5 sm:right-5 flex flex-col items-end gap-2 sm:gap-2.5">
+        {/* Utility Action Strip (wraps cleanly into compact icon grid on mobile) */}
+        <div className="flex flex-wrap justify-end items-center gap-1 sm:gap-1.5 max-w-[206px] sm:max-w-none pointer-events-auto">
           <button
             type="button"
             tabIndex={-1}
@@ -426,7 +930,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               onCycleWeather();
             }}
-            className="h-9 px-3 flex items-center gap-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="h-9 min-w-[36px] px-2 sm:px-3 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             style={{
               backgroundColor: weatherTheme.panelBg,
               border: `1px solid ${weatherTheme.weatherButtonBorder}`,
@@ -459,7 +963,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <line x1="16" y1="17" x2="15" y2="21" />
               </svg>
             )}
-            <span>{WEATHER_PROFILES[hud.weather].label} [V]</span>
+            <span className="hidden md:inline">{WEATHER_PROFILES[hud.weather].label} [V]</span>
           </button>
 
           <button
@@ -471,7 +975,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               onOpenNpcChat();
             }}
-            className="h-9 px-3 flex items-center gap-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="h-9 min-w-[36px] px-2 sm:px-3 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             style={{
               backgroundColor: 'rgba(10, 14, 22, 0.9)',
               border: '1px solid rgba(56, 189, 248, 0.35)',
@@ -480,7 +984,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" strokeWidth="2">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
             </svg>
-            <span>NPC AI [N]</span>
+            <span className="hidden md:inline">NPC AI [N]</span>
           </button>
 
           <button
@@ -491,7 +995,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               onOpenInventory();
             }}
-            className="h-9 px-3 flex items-center gap-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="h-9 min-w-[36px] px-2 sm:px-3 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             style={{
               backgroundColor: weatherTheme.panelBg,
               border: `1px solid ${weatherTheme.panelBorder}`,
@@ -501,7 +1005,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               <path d="M6 7h12l1 13H5L6 7z" />
               <path d="M9 7V5a3 3 0 0 1 6 0v2" />
             </svg>
-            <span>Bag [I]</span>
+            <span className="hidden md:inline">Bag [I]</span>
           </button>
 
           <button
@@ -513,7 +1017,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               onOpenCharacter();
             }}
-            className="h-9 px-3 flex items-center gap-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="h-9 min-w-[36px] px-2 sm:px-3 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             style={{
               backgroundColor: weatherTheme.panelBg,
               border: `1px solid ${weatherTheme.panelBorder}`,
@@ -523,7 +1027,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
               <circle cx="12" cy="7" r="4" />
             </svg>
-            <span>Outfit [C]</span>
+            <span className="hidden lg:inline">Outfit [C]</span>
           </button>
 
           <button
@@ -534,7 +1038,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               onOpenPhone();
             }}
-            className="h-9 px-3 flex items-center gap-1.5 text-xs font-semibold text-white hover:bg-[#eb6942] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="h-9 min-w-[36px] px-2.5 sm:px-3 flex items-center justify-center gap-1.5 text-xs font-semibold text-white hover:bg-[#eb6942] transition-colors cursor-pointer whitespace-nowrap shrink-0"
             style={{
               backgroundColor: '#e05a33',
               border: '1px solid rgba(255,255,255,0.2)',
@@ -544,7 +1048,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               <rect x="6" y="2" width="12" height="20" rx="2" />
               <line x1="12" y1="18" x2="12.01" y2="18" />
             </svg>
-            <span>BayPhone [Tab]</span>
+            <span className="hidden sm:inline">BayPhone [Tab]</span>
             {claimableMissions > 0 && (
               <span
                 className="w-2 h-2 bg-amber-300 shrink-0"
@@ -562,7 +1066,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               onTogglePhotoMode();
             }}
-            className="h-9 px-3 flex items-center gap-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="h-9 min-w-[36px] px-2 sm:px-3 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             style={{
               backgroundColor: weatherTheme.panelBg,
               border: `1px solid ${weatherTheme.panelBorder}`,
@@ -572,7 +1076,42 @@ export const GameHud: React.FC<GameHudProps> = ({
               <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
               <circle cx="12" cy="13" r="4" />
             </svg>
-            <span>Photo [F8]</span>
+            <span className="hidden lg:inline">Photo [F8]</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="hud-touch-toggle-btn"
+            aria-label={touchUiEnabled ? 'Hide Touch Controls' : 'Show Touch Controls'}
+            aria-pressed={touchUiEnabled}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleTouchUi();
+            }}
+            className="h-9 min-w-[36px] px-2 sm:px-2.5 flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            style={
+              touchUiEnabled
+                ? {
+                    backgroundColor: 'rgba(224, 90, 51, 0.92)',
+                    border: '1px solid rgba(254, 215, 170, 0.65)',
+                    color: '#ffffff',
+                  }
+                : {
+                    backgroundColor: weatherTheme.panelBg,
+                    border: `1px solid ${weatherTheme.panelBorder}`,
+                    color: '#e2e8f0',
+                  }
+            }
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+              <rect x="2" y="6" width="20" height="12" rx="2" />
+              <line x1="6" y1="12" x2="10" y2="12" />
+              <line x1="8" y1="10" x2="8" y2="14" />
+              <circle cx="15.5" cy="10.5" r="1" fill="currentColor" />
+              <circle cx="18" cy="13" r="1" fill="currentColor" />
+            </svg>
+            <span className="hidden xl:inline">{touchUiEnabled ? 'Touch ON' : 'Touch'}</span>
           </button>
 
           <button
@@ -583,7 +1122,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               onToggleMute();
             }}
-            className="w-9 h-9 flex items-center justify-center text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
+            className="w-9 h-9 flex items-center justify-center text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
             style={{
               backgroundColor: weatherTheme.panelBg,
               border: `1px solid ${weatherTheme.panelBorder}`,
@@ -607,7 +1146,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               e.currentTarget.blur();
               onPause();
             }}
-            className="w-9 h-9 flex items-center justify-center text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
+            className="w-9 h-9 flex items-center justify-center text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
             style={{
               backgroundColor: weatherTheme.panelBg,
               border: `1px solid ${weatherTheme.panelBorder}`,
@@ -623,7 +1162,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         {/* Hero Cash Readout */}
         <div
           data-testid="hud-cash"
-          className="font-display text-4xl font-extrabold tracking-wide text-[#4ade80] font-mono-num hud-stroke leading-none"
+          className="font-display text-2xl sm:text-4xl font-extrabold tracking-wide text-[#4ade80] font-mono-num hud-stroke leading-none"
         >
           {formatMoney(economy.cash)}
         </div>
@@ -637,16 +1176,19 @@ export const GameHud: React.FC<GameHudProps> = ({
 
         {/* Active Weapon & Quick-Switch Bar */}
         <div
-          className="px-3 py-2 flex flex-col items-end gap-1.5 pointer-events-auto transition-colors duration-300"
+          data-testid="hud-weapon-card"
+          className="px-2 sm:px-3 py-1.5 sm:py-2 flex flex-col items-end gap-1.5 max-w-[202px] sm:max-w-none pointer-events-auto transition-colors duration-300"
           style={{
             backgroundColor: weatherTheme.panelBg,
             border: `1px solid ${weatherTheme.panelBorder}`,
             boxShadow: weatherTheme.panelShadow,
           }}
         >
-          <div className="flex items-baseline gap-2.5">
-            <span className="text-xs font-semibold text-slate-200">{equipped.name}</span>
-            <span className="font-mono-num text-sm font-bold text-amber-300">
+          <div className="flex items-baseline gap-2 max-w-full">
+            <span className="text-[11px] sm:text-xs font-semibold text-slate-200 truncate max-w-[108px] sm:max-w-none">
+              {equipped.name}
+            </span>
+            <span className="font-mono-num text-xs sm:text-sm font-bold text-amber-300 shrink-0">
               {equipped.isRanged ? `${ammoCount} / ${equipped.maxAmmo}` : 'MELEE'}
             </span>
           </div>
@@ -682,17 +1224,46 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
-      {/* BOTTOM-LEFT: Bird's-Eye District Minimap + Health / Armor / Stamina Bars */}
-      <div className="fixed bottom-5 left-5 flex flex-col gap-2 w-[238px]">
-        <Minimap
-          hud={hud}
-          ownedPropertyIds={ownedPropertyIds}
-          secretsCount={economy.inventory.secrets.length}
-          wantedLevel={economy.wantedLevel}
-        />
+      {/* BOTTOM-LEFT (Desktop) / TOP-LEFT SUB-DOCK (Mobile Touch): Minimap + Health / Armor / Stamina Bars */}
+      <div
+        className={`fixed flex gap-2 transition-all duration-200 ${
+          touchUiEnabled
+            ? 'top-[104px] left-3 w-[148px] flex-col-reverse sm:top-auto sm:bottom-[178px] sm:left-5 sm:w-[238px] sm:flex-col'
+            : 'bottom-5 left-5 w-[238px] flex-col'
+        }`}
+      >
+        {touchUiEnabled && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="hud-mobile-map-toggle"
+            aria-label={mobileMapOpen ? 'Hide Minimap' : 'Show Minimap'}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setMobileMapOpen((prev) => !prev);
+            }}
+            className="sm:hidden self-start px-2.5 py-1 text-[10px] font-mono-num font-bold uppercase tracking-wider text-slate-200 pointer-events-auto cursor-pointer"
+            style={{
+              backgroundColor: weatherTheme.panelBg,
+              border: `1px solid ${weatherTheme.panelBorder}`,
+            }}
+          >
+            {mobileMapOpen ? 'Hide Map' : 'Show Map'}
+          </button>
+        )}
+
+        <div className={touchUiEnabled && !mobileMapOpen ? 'hidden sm:block' : 'block'}>
+          <Minimap
+            hud={hud}
+            ownedPropertyIds={ownedPropertyIds}
+            secretsCount={economy.inventory.secrets.length}
+            wantedLevel={economy.wantedLevel}
+          />
+        </div>
 
         {/* Vitality Bars with Delayed Ghost Trail */}
         <div
+          data-testid="game-hud-vitals"
           className="p-2 flex flex-col gap-1.5 transition-colors duration-300"
           style={{
             backgroundColor: weatherTheme.panelBg,
@@ -765,7 +1336,13 @@ export const GameHud: React.FC<GameHudProps> = ({
           role="status"
           aria-live="polite"
           className={`fixed left-1/2 -translate-x-1/2 w-[min(90vw,540px)] px-4 py-2.5 flex flex-col gap-1 transition-all duration-150 ${
-            hud.prompt ? 'bottom-24' : 'bottom-8'
+            touchUiEnabled
+              ? hud.prompt
+                ? 'bottom-[242px] sm:bottom-24'
+                : 'bottom-[178px] sm:bottom-8'
+              : hud.prompt
+                ? 'bottom-24'
+                : 'bottom-8'
           }`}
           style={{
             backgroundColor:
@@ -822,24 +1399,34 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* BOTTOM-CENTER: Contextual Interact Prompt */}
+      {/* BOTTOM-CENTER: Contextual Interact Prompt (Tappable on Touchscreens) */}
       {hud.prompt && (
-        <div
-          className="fixed bottom-8 left-1/2 -translate-x-1/2 px-5 py-2.5 flex items-center gap-3.5 transition-colors duration-300"
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="hud-interact-prompt"
+          aria-label={`${hud.prompt.label}. ${hud.prompt.sublabel}`}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onTouchInteract();
+          }}
+          className={`fixed left-1/2 -translate-x-1/2 px-4 sm:px-5 py-2.5 flex items-center gap-3 text-left transition-colors duration-200 pointer-events-auto cursor-pointer active:scale-[0.98] ${
+            touchUiEnabled ? 'bottom-[178px] sm:bottom-8 max-w-[92vw]' : 'bottom-8'
+          }`}
           style={{
             backgroundColor: weatherTheme.panelBg,
             border: `1px solid ${weatherTheme.panelBorder}`,
             boxShadow: weatherTheme.panelShadow,
           }}
         >
-          <span className="w-7 h-7 flex items-center justify-center bg-[#e05a33] text-white font-mono-num text-sm font-bold">
+          <span className="w-7 h-7 shrink-0 flex items-center justify-center bg-[#e05a33] text-white font-mono-num text-sm font-bold">
             {hud.prompt.key}
           </span>
-          <div className="flex flex-col">
-            <span className="text-sm font-bold text-white leading-tight">{hud.prompt.label}</span>
-            <span className="text-xs text-slate-300">{hud.prompt.sublabel}</span>
+          <div className="flex flex-col min-w-0">
+            <span className="text-sm font-bold text-white leading-tight truncate">{hud.prompt.label}</span>
+            <span className="text-xs text-slate-300 truncate">{hud.prompt.sublabel}</span>
           </div>
-        </div>
+        </button>
       )}
 
       {/* CENTER RETICLE & COMBAT HIT-MARKER INDICATOR */}
@@ -924,10 +1511,12 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* BOTTOM-RIGHT: Vehicle Speedometer when driving */}
+      {/* BOTTOM-RIGHT: Vehicle Speedometer when driving (lifts cleanly above Touch pedals) */}
       {hud.inVehicle && (
         <div
-          className="fixed bottom-5 right-5 px-4 py-3 flex items-baseline gap-3 transition-colors duration-300"
+          className={`fixed px-3.5 sm:px-4 py-2.5 sm:py-3 flex items-baseline gap-3 transition-all duration-200 ${
+            touchUiEnabled ? 'bottom-[168px] right-3 sm:bottom-[178px] sm:right-6' : 'bottom-5 right-5'
+          }`}
           style={{
             backgroundColor: weatherTheme.panelBg,
             border: hud.isDrifting
@@ -948,15 +1537,33 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
               <span className="text-xs text-slate-300">{hud.vehicleName}</span>
             </div>
-            <span className="text-[11px] text-slate-400">Press F to Exit · Space Drift/Brake</span>
+            <span className="text-[11px] text-slate-400 hidden sm:inline">
+              {touchUiEnabled ? 'Drag screen to look · Tap EXIT to leave' : 'Press F to Exit · Space Drift/Brake'}
+            </span>
           </div>
           <div className="flex items-baseline gap-1">
-            <span className="font-display text-4xl font-extrabold text-white font-mono-num leading-none">
+            <span className="font-display text-3xl sm:text-4xl font-extrabold text-white font-mono-num leading-none">
               {hud.speedMph}
             </span>
             <span className="text-xs font-semibold text-amber-400">MPH</span>
           </div>
         </div>
+      )}
+
+      {/* Mode-Adaptive Touch Controls Overlay (On-Foot & Driving) */}
+      {touchUiEnabled && (
+        <TouchControlsOverlay
+          economy={economy}
+          hud={hud}
+          panelBg={weatherTheme.panelBg}
+          panelBorder={weatherTheme.panelBorder}
+          onTouchMove={onTouchMove}
+          onTouchAction={onTouchAction}
+          onTouchJumpStart={onTouchJumpStart}
+          onTouchJumpEnd={onTouchJumpEnd}
+          onTouchInteract={onTouchInteract}
+          onCycleWeapon={onCycleWeapon}
+        />
       )}
     </div>
   );

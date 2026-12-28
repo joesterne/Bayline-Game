@@ -1,5 +1,6 @@
 import React from 'react';
 import { CONSUMABLES, formatMoney, WEAPONS } from '../game/economy';
+import { getReconDroneSpecs } from '../game/reconDrone';
 import { ConsumableId, EconomyState, WeaponId } from '../game/types';
 
 interface InventoryModalProps {
@@ -8,6 +9,8 @@ interface InventoryModalProps {
   onUseConsumable: (id: ConsumableId) => void;
   onFenceSecret: (secretId: string) => void;
   onLeakSecret: (secretId: string) => void;
+  onDeployDrone: () => void;
+  onRechargeDrone: () => void;
   onOpenArmory: () => void;
   onOpenCharacter: () => void;
   onClose: () => void;
@@ -19,11 +22,18 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
   onUseConsumable,
   onFenceSecret,
   onLeakSecret,
+  onDeployDrone,
+  onRechargeDrone,
   onOpenArmory,
   onOpenCharacter,
   onClose,
 }) => {
-  const { inventory, vitals } = economy;
+  const { inventory, vitals, recon } = economy;
+  const droneSpecs = getReconDroneSpecs(recon);
+  const spottedCount = Object.keys(recon.spottedGuards).length;
+  const scoutedCampusCount = Object.values(recon.scoutedCampuses).filter((c) => c?.scouted).length;
+  const canDeployDrone = recon.owned && (recon.battery > 1 || recon.batteryPacks > 0);
+  const canRechargeDrone = recon.owned && recon.battery < 99.5 && recon.batteryPacks > 0;
 
   return (
     <div
@@ -147,8 +157,116 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
             </div>
           </section>
 
-          {/* Right Column: Recovery Supplies & Stolen Corporate Secrets */}
-          <div className="lg:col-span-6 flex flex-col gap-6">
+          {/* Right Column: Recon Gadget, Recovery Supplies & Stolen Corporate Secrets */}
+          <div className="lg:col-span-6 flex flex-col gap-5">
+            {/* Tactical Recon Drone Gadget */}
+            <section
+              data-testid="inventory-drone-section"
+              className="flex flex-col gap-2.5"
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-200">Tactical Reconnaissance Gadget</h3>
+                <span className="font-mono-num text-xs text-cyan-300">
+                  {recon.upgradedOptics ? 'Mk-II Optics' : 'Mk-I Optics'} · {droneSpecs.scanRadius}m scan
+                </span>
+              </div>
+
+              <div
+                className="p-3.5 flex flex-col gap-3"
+                style={{
+                  backgroundColor: '#102030',
+                  border: '1px solid rgba(34, 211, 238, 0.38)',
+                }}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className="w-10 h-10 flex items-center justify-center shrink-0"
+                      style={{
+                        backgroundColor: 'rgba(8, 145, 178, 0.2)',
+                        border: '1px solid rgba(34, 211, 238, 0.45)',
+                      }}
+                      aria-hidden="true"
+                    >
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" strokeWidth="1.9">
+                        <circle cx="6" cy="6" r="3" />
+                        <circle cx="18" cy="6" r="3" />
+                        <circle cx="6" cy="18" r="3" />
+                        <circle cx="18" cy="18" r="3" />
+                        <rect x="9" y="9" width="6" height="6" rx="1" />
+                        <line x1="8" y1="8" x2="9" y2="9" />
+                        <line x1="16" y1="8" x2="15" y2="9" />
+                        <line x1="8" y1="16" x2="9" y2="15" />
+                        <line x1="16" y1="16" x2="15" y2="15" />
+                      </svg>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-white truncate">
+                        SkyPulse Recon Drone
+                      </div>
+                      <div className="text-xs text-slate-300">
+                        Scout corporate campuses &amp; tag security before infiltration
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-mono-num text-sm font-bold text-cyan-300">
+                      {Math.round(recon.battery)}%
+                    </div>
+                    <div className="font-mono-num text-[11px] text-slate-400">
+                      {recon.batteryPacks} Cell{recon.batteryPacks === 1 ? '' : 's'}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Battery Charge Bar + Intel Tally */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="h-2 w-full bg-slate-900 border border-white/10 overflow-hidden">
+                    <div
+                      className="h-full transition-all duration-200"
+                      style={{
+                        width: `${Math.max(0, Math.min(100, recon.battery))}%`,
+                        backgroundColor: recon.battery <= 20 ? '#f59e0b' : '#22d3ee',
+                      }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] font-mono-num text-slate-300">
+                    <span>Campuses Scouted: {scoutedCampusCount}/4</span>
+                    <span>Guards Tagged: {spottedCount}</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="inventory-deploy-drone-btn"
+                    disabled={!canDeployDrone}
+                    onClick={onDeployDrone}
+                    className={`flex-1 py-2 text-xs font-bold uppercase tracking-wide transition-colors ${
+                      canDeployDrone
+                        ? 'bg-cyan-600 hover:bg-cyan-500 text-white cursor-pointer'
+                        : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                    }`}
+                  >
+                    Deploy Recon Drone
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="inventory-recharge-drone-btn"
+                    disabled={!canRechargeDrone}
+                    onClick={onRechargeDrone}
+                    className={`px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      canRechargeDrone
+                        ? 'bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-400/35 cursor-pointer'
+                        : 'bg-slate-800/60 text-slate-500 border border-white/5 cursor-not-allowed'
+                    }`}
+                  >
+                    Recharge Cell
+                  </button>
+                </div>
+              </div>
+            </section>
+
             {/* Consumables */}
             <section className="flex flex-col gap-3">
               <div className="flex items-baseline justify-between">

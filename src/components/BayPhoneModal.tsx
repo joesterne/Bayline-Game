@@ -12,6 +12,7 @@ import {
 } from '../game/economy';
 import { getReputationTier } from '../game/missions';
 import { formatNewsTime, getAdjustedStorePrice } from '../game/news';
+import { DRONE_BATTERY_PACK_PRICE, DRONE_OPTICS_UPGRADE_PRICE } from '../game/reconDrone';
 import {
   CompanyId,
   ConsumableId,
@@ -48,6 +49,8 @@ interface BayPhoneModalProps {
   onBuyOrSummonVehicle: (vehicleId: VehicleModelId) => void;
   onBuyWeaponOrAmmo: (weaponId: WeaponId) => void;
   onBuyConsumable: (consumableId: ConsumableId) => void;
+  onBuyDroneBattery: () => void;
+  onBuyDroneOptics: () => void;
   onClose: () => void;
 }
 
@@ -99,6 +102,8 @@ export const BayPhoneModal: React.FC<BayPhoneModalProps> = ({
   onBuyOrSummonVehicle,
   onBuyWeaponOrAmmo,
   onBuyConsumable,
+  onBuyDroneBattery,
+  onBuyDroneOptics,
   onClose,
 }) => {
   const [newsFilter, setNewsFilter] = useState<'all' | NewsCategory>('all');
@@ -1225,6 +1230,64 @@ export const BayPhoneModal: React.FC<BayPhoneModalProps> = ({
                       </div>
                     );
                   })}
+
+                  <h3 className="text-sm font-bold text-cyan-300 mt-2">Tactical Recon Drone Gear</h3>
+                  {(() => {
+                    const cellCost = getAdjustedStorePrice(DRONE_BATTERY_PACK_PRICE, priceMult);
+                    const opticsCost = getAdjustedStorePrice(DRONE_OPTICS_UPGRADE_PRICE, priceMult);
+                    return (
+                      <>
+                        <div
+                          className="p-3.5 flex items-center justify-between gap-3"
+                          style={{ backgroundColor: '#102030', border: '1px solid rgba(34, 211, 238, 0.28)' }}
+                        >
+                          <div>
+                            <div className="text-sm font-semibold text-white">
+                              Drone Battery Cell{' '}
+                              <span className="font-mono-num text-xs text-cyan-300">
+                                (Cells: {economy.recon.batteryPacks})
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-400">
+                              Restores 100% SkyPulse drone flight charge
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            data-testid="armory-buy-drone-cell-btn"
+                            disabled={economy.cash < cellCost}
+                            onClick={onBuyDroneBattery}
+                            className="px-3.5 py-2 text-xs font-semibold bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-800 disabled:text-slate-500 text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            Buy ({formatMoney(cellCost)})
+                          </button>
+                        </div>
+
+                        <div
+                          className="p-3.5 flex items-center justify-between gap-3"
+                          style={{ backgroundColor: '#102030', border: '1px solid rgba(34, 211, 238, 0.28)' }}
+                        >
+                          <div>
+                            <div className="text-sm font-semibold text-white">
+                              SkyPulse Mk-II Optics Upgrade
+                            </div>
+                            <div className="text-xs text-slate-400">
+                              Expands scan radius to 44m, boosts range &amp; cuts battery drain
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            data-testid="armory-buy-drone-optics-btn"
+                            disabled={economy.recon.upgradedOptics || economy.cash < opticsCost}
+                            onClick={onBuyDroneOptics}
+                            className="px-3.5 py-2 text-xs font-semibold bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-800 disabled:text-slate-500 text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            {economy.recon.upgradedOptics ? 'Installed' : `Upgrade (${formatMoney(opticsCost)})`}
+                          </button>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
             </div>

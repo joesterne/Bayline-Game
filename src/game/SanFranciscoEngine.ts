@@ -22,9 +22,13 @@ import {
   createHumanRig,
   createPoliceCruiserRig,
   createPoliceOfficerRig,
+  createReconDroneRig,
   createSanFranciscoBuilding,
+  createSecurityLaserGridRig,
   createTrafficVehicleRig,
   createVehicleRig,
+  ReconDroneRig,
+  SecurityLaserGridRig,
   VehicleRig,
 } from './models';
 import {
@@ -40,6 +44,8 @@ import {
 import { createProceduralTextures, ProceduralTexturePack } from './textures';
 import {
   CompanyId,
+  DroneGuardMarker,
+  DroneLaserGridMarker,
   EconomyState,
   FloatingDamageNumber,
   GamePhase,
@@ -57,6 +63,25 @@ import {
   WeaponId,
   WeatherState,
 } from './types';
+import {
+  clampDronePosition,
+  DRONE_PULSE_BATTERY_COST,
+  evaluateDroneReconScan,
+  formatGuardRoleLabel,
+  getReconDroneSpecs,
+  isSegmentBlockedByBuildings,
+  projectGuardMarkerToHud,
+  projectLaserGridMarkerToHud,
+  rechargeDroneBattery,
+  SECURITY_LASER_GRIDS,
+  SecurityLaserGridSpec,
+  stepDroneBattery,
+} from './reconDrone';
+import {
+  computeCameraLookDelta,
+  createDefaultTouchInput,
+  TouchInputState,
+} from './touchControls';
 import {
   applyCombatImpact,
   CombatPhysicsState,
@@ -172,6 +197,7 @@ interface GuardEntity {
   speed: number;
   gaitPhase: number;
   alerted: boolean;
+  hiddenBehindWall: boolean;
   state: 'patrol' | 'chase' | 'windup' | 'attack' | 'recover' | 'ko';
   stateTimer: number;
   hitFlashTimer: number;
@@ -180,6 +206,12 @@ interface GuardEntity {
   stunTimer: number;
   strafeSign: number;
   physics: CombatPhysicsState;
+}
+
+interface SecurityLaserGridEntity {
+  spec: SecurityLaserGridSpec;
+  rig: SecurityLaserGridRig;
+  y: number;
 }
 
 interface PedestrianEntity {
@@ -396,6 +428,21 @@ export class SanFranciscoEngine {
   private photoCamPitch = 0.14;
   private pendingDriftAccum = 0;
 
+  // SkyPulse Recon Drone & Thermal Imaging state
+  private droneRig!: ReconDroneRig;
+  private laserGrids: SecurityLaserGridEntity[] = [];
+  private droneActive = false;
+  private droneThermalMode = false;
+  private droneX = PLAYER_SPAWN.x;
+  private droneY = 16;
+  private droneZ = PLAYER_SPAWN.z;
+  private droneYaw = 0;
+  private droneCamYaw = 0;
+  private droneCamPitch = 0.56;
+  private dronePulseTimer = 0;
+  private droneBattery = 100;
+  private droneBatterySyncAccum = 0;
+
   // Simulation lifecycle
   private phase: GamePhase = 'title';
   private overlayOpen = false;
@@ -405,6 +452,10 @@ export class SanFranciscoEngine {
   private mouseFireHeld = false;
   private lastMouseX = 0;
   private lastMouseY = 0;
+  private touchInput: TouchInputState = createDefaultTouchInput();
+  private activeLookTouchId: number | null = null;
+  private lastLookTouchX = 0;
+  private lastLookTouchY = 0;
   private frameId = 0;
   private lastFrameMs = 0;
   private elapsed = 0;
@@ -436,6 +487,7 @@ export class SanFranciscoEngine {
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
+      preserveDrawingBuffer: this.isSoftwareGl,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -449,6 +501,7 @@ export class SanFranciscoEngine {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -489,6 +542,10 @@ export class SanFranciscoEngine {
     this.buildSkidMarkPool();
     this.buildMuzzleFlashRig();
     this.buildRainSystem();
+    this.buildReconDrone();
+    this.buildSecurityLaserGrids();
+    this.container.dataset.droneActive = '0';
+    this.container.dataset.droneThermal = '0';
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -801,6 +858,29 @@ export class SanFranciscoEngine {
     this.scene.add(missionBeacon);
   }
 
+  private buildReconDrone(): void {
+    this.droneRig = createReconDroneRig();
+    this.droneRig.root.visible = false;
+    this.scene.add(this.droneRig.root);
+  }
+
+  private buildSecurityLaserGrids(): void {
+    for (let i = 0; i < SECURITY_LASER_GRIDS.length; i++) {
+      const spec = SECURITY_LASER_GRIDS[i];
+      const rig = createSecurityLaserGridRig({
+        width: spec.width,
+        height: spec.height,
+        beamCount: spec.beamCount,
+      });
+      const y = groundHeightAt(spec.x, spec.z);
+      rig.root.position.set(spec.x, y, spec.z);
+      rig.root.rotation.y = spec.yaw;
+      rig.root.visible = false;
+      this.scene.add(rig.root);
+      this.laserGrids.push({ spec, rig, y });
+    }
+  }
+
   private buildProtagonist(): void {
     this.playerRig = createHumanRig({
       jacketHex: 0x1e293b,
@@ -989,15 +1069,20 @@ export class SanFranciscoEngine {
       archetype: GuardArchetype;
       x: number;
       z: number;
+      hiddenBehindWall?: boolean;
     }> = [
       { id: 'g_aether_1', companyId: 'aether', archetype: 'marksman', x: -10, z: 3 },
       { id: 'g_aether_2', companyId: 'aether', archetype: 'juggernaut', x: 10, z: 3 },
+      { id: 'g_aether_hidden', companyId: 'aether', archetype: 'marksman', x: -7.6, z: -18.8, hiddenBehindWall: true },
       { id: 'g_quantis_1', companyId: 'quantis', archetype: 'enforcer', x: 26, z: 3 },
       { id: 'g_quantis_2', companyId: 'quantis', archetype: 'marksman', x: 45, z: 3 },
+      { id: 'g_quantis_hidden', companyId: 'quantis', archetype: 'juggernaut', x: 28.8, z: -18.2, hiddenBehindWall: true },
       { id: 'g_helios_1', companyId: 'helios', archetype: 'enforcer', x: 26, z: 38 },
       { id: 'g_helios_2', companyId: 'helios', archetype: 'juggernaut', x: 44, z: 38 },
+      { id: 'g_helios_hidden', companyId: 'helios', archetype: 'enforcer', x: 28.8, z: 18.2, hiddenBehindWall: true },
       { id: 'g_bayline_1', companyId: 'bayline', archetype: 'enforcer', x: -10, z: 39 },
       { id: 'g_bayline_2', companyId: 'bayline', archetype: 'marksman', x: 10, z: 39 },
+      { id: 'g_bayline_hidden', companyId: 'bayline', archetype: 'marksman', x: -7.6, z: 17.2, hiddenBehindWall: true },
     ];
 
     for (const gs of guardSpecs) {
@@ -1041,6 +1126,7 @@ export class SanFranciscoEngine {
         speed: palette.speed,
         gaitPhase: Math.random() * Math.PI * 2,
         alerted: false,
+        hiddenBehindWall: Boolean(gs.hiddenBehindWall),
         state: 'patrol',
         stateTimer: 1.5,
         hitFlashTimer: 0,
@@ -1428,6 +1514,7 @@ export class SanFranciscoEngine {
       this.keysHeld.clear();
       this.keysJustPressed.clear();
       this.mouseFireHeld = false;
+      this.clearTouchInput();
       if (prevPhase === 'title') {
         const sinY = Math.sin(this.camYaw);
         const cosY = Math.cos(this.camYaw);
@@ -1452,9 +1539,118 @@ export class SanFranciscoEngine {
       this.keysHeld.clear();
       this.keysJustPressed.clear();
       this.mouseFireHeld = false;
+      this.clearTouchInput();
       if (document.pointerLockElement) {
         document.exitPointerLock?.();
       }
+    }
+  }
+
+  public clearTouchInput(): void {
+    this.touchInput = createDefaultTouchInput();
+    this.activeLookTouchId = null;
+  }
+
+  public setTouchMove(x: number, y: number, autoSprint = false): void {
+    this.touchInput.moveX = THREE.MathUtils.clamp(x, -1, 1);
+    this.touchInput.moveY = THREE.MathUtils.clamp(y, -1, 1);
+    this.touchInput.autoSprint = autoSprint;
+  }
+
+  public setTouchAction(
+    action:
+      | 'sprint'
+      | 'fire'
+      | 'brake'
+      | 'gas'
+      | 'reverse'
+      | 'steerLeft'
+      | 'steerRight'
+      | 'ascend'
+      | 'descend',
+    active: boolean,
+  ): void {
+    if (this.phase !== 'playing' || this.overlayOpen) {
+      if (!active) {
+        this.clearTouchInput();
+      }
+      return;
+    }
+    switch (action) {
+      case 'sprint':
+        this.touchInput.sprintHeld = active;
+        break;
+      case 'fire':
+        this.touchInput.fireHeld = active;
+        if (active && !this.activeVehicle && !this.droneActive && !this.photoMode.active) {
+          this.triggerPlayerAttack();
+        }
+        break;
+      case 'brake':
+        this.touchInput.brakeHeld = active;
+        break;
+      case 'gas':
+        this.touchInput.gasHeld = active;
+        break;
+      case 'reverse':
+        this.touchInput.reverseHeld = active;
+        break;
+      case 'steerLeft':
+        this.touchInput.steerLeftHeld = active;
+        break;
+      case 'steerRight':
+        this.touchInput.steerRightHeld = active;
+        break;
+      case 'ascend':
+        this.touchInput.ascendHeld = active;
+        break;
+      case 'descend':
+        this.touchInput.descendHeld = active;
+        break;
+    }
+  }
+
+  public triggerTouchJump(): void {
+    if (this.phase !== 'playing' || this.overlayOpen || this.activeVehicle || this.droneActive || this.photoMode.active) {
+      return;
+    }
+    this.keysJustPressed.add('Space');
+  }
+
+  public releaseTouchJump(): void {
+    if (this.pvy > 2.5 && !this.activeVehicle && !this.photoMode.active && !this.droneActive) {
+      this.pvy *= 0.48;
+    }
+  }
+
+  public triggerTouchInteract(): void {
+    if (this.phase !== 'playing' || this.overlayOpen || this.photoMode.active) return;
+    if (this.droneActive) {
+      this.triggerDronePulseScan();
+      return;
+    }
+    if (this.activeVehicle) {
+      this.keysJustPressed.add('KeyF');
+      return;
+    }
+    // Trigger the currently active contextual prompt key (campus/property [E], vehicle [F], or NPC talk [T])
+    this.keysJustPressed.add('KeyE');
+    this.keysJustPressed.add('KeyF');
+    this.keysJustPressed.add('KeyT');
+  }
+
+  public applyTouchCameraLook(dx: number, dy: number): void {
+    if (this.phase !== 'playing' || this.overlayOpen) return;
+    const { dYaw, dPitch } = computeCameraLookDelta(dx, dy);
+    if (this.photoMode.active) {
+      this.photoCamYaw += dYaw;
+      this.photoCamPitch = THREE.MathUtils.clamp(this.photoCamPitch + dPitch, -1.1, 1.1);
+    } else if (this.droneActive) {
+      this.droneCamYaw += dYaw;
+      this.droneCamPitch = THREE.MathUtils.clamp(this.droneCamPitch + dPitch, 0.14, 1.15);
+    } else {
+      this.camYaw += dYaw;
+      this.camPitch = THREE.MathUtils.clamp(this.camPitch + dPitch, 0.08, 0.72);
     }
   }
 
@@ -1517,6 +1713,9 @@ export class SanFranciscoEngine {
   }
 
   public fastTravelTo(x: number, z: number, yaw = Math.PI): void {
+    if (this.droneActive) {
+      this.recallReconDrone();
+    }
     if (this.activeVehicle) {
       this.activeVehicle = null;
       this.playerRig.root.visible = true;
@@ -1664,6 +1863,314 @@ export class SanFranciscoEngine {
     }
   }
 
+  public deployReconDrone(): { ok: boolean; error?: string } {
+    if (this.phase !== 'playing') {
+      return { ok: false, error: 'Deploy drone during active play.' };
+    }
+    let eco = this.callbacks.getEconomy();
+    if (!eco.recon.owned) {
+      return { ok: false, error: 'Recon drone not owned.' };
+    }
+    if (eco.recon.battery <= 1) {
+      if (eco.recon.batteryPacks > 0) {
+        const recharged = rechargeDroneBattery(eco);
+        if (recharged.ok) {
+          this.callbacks.updateEconomy((prev) => rechargeDroneBattery(prev).state);
+          eco = recharged.state;
+        }
+      } else {
+        this.callbacks.updateEconomy((prev) => ({
+          ...prev,
+          notifications: [
+            ...prev.notifications.slice(-3),
+            {
+              id: Date.now(),
+              text: 'Recon Drone battery empty — buy cells in BayPhone Armory',
+              tone: 'alert',
+              createdAt: Date.now(),
+            },
+          ],
+        }));
+        gameAudio.playUiClick();
+        return { ok: false, error: 'Drone battery empty — buy a Battery Cell in Armory.' };
+      }
+    }
+
+    if (this.photoMode.active) {
+      this.photoMode = { ...this.photoMode, active: false, hideHud: false };
+      this.renderer.domElement.style.filter = 'none';
+      this.camera.rotation.z = 0;
+      this.camera.fov = 60;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.droneActive = true;
+    this.droneThermalMode = false;
+    this.droneX = this.px;
+    this.droneZ = this.pz;
+    this.droneY = groundHeightAt(this.px, this.pz) + 15;
+    this.droneYaw = this.pyaw;
+    this.droneCamYaw = this.camYaw;
+    this.droneCamPitch = 0.56;
+    this.dronePulseTimer = 0.65;
+    this.droneBattery = eco.recon.battery;
+    this.droneBatterySyncAccum = 0;
+
+    this.droneRig.root.position.set(this.droneX, this.droneY, this.droneZ);
+    this.droneRig.root.rotation.y = this.droneYaw;
+    this.droneRig.root.visible = true;
+    this.container.dataset.droneActive = '1';
+
+    this.keysHeld.clear();
+    this.keysJustPressed.clear();
+    this.mouseFireHeld = false;
+    this.pointerDragging = false;
+
+    this.applyThermalVisualState();
+    this.emitParticles(this.px, this.py + 2.1, this.pz, 14, 0x22d3ee, 4.5, 0.9);
+    gameAudio.playDroneDeploy();
+    this.updateDroneCamera(1);
+    this.runDroneScan(true, false);
+    this.emitHudSnapshot(null, false);
+    return { ok: true };
+  }
+
+  public recallReconDrone(reason?: string): void {
+    if (!this.droneActive) return;
+    const batterySnapshot = Math.round(this.droneBattery * 10) / 10;
+    this.droneActive = false;
+    this.droneThermalMode = false;
+    this.droneRig.root.visible = false;
+    this.dronePulseTimer = 0;
+    this.container.dataset.droneActive = '0';
+    this.applyThermalVisualState();
+    this.keysHeld.clear();
+    this.keysJustPressed.clear();
+    this.mouseFireHeld = false;
+    this.pointerDragging = false;
+
+    this.camera.fov = 60;
+    this.camera.rotation.z = 0;
+    this.camera.updateProjectionMatrix();
+    this.updateCamera(1);
+
+    this.callbacks.updateEconomy((prev) => ({
+      ...prev,
+      recon: {
+        ...prev.recon,
+        battery: batterySnapshot,
+      },
+      notifications: reason
+        ? [
+            ...prev.notifications.slice(-3),
+            { id: Date.now(), text: reason, tone: 'alert', createdAt: Date.now() },
+          ]
+        : prev.notifications,
+    }));
+
+    gameAudio.playDroneRecall();
+    this.emitHudSnapshot(null, false);
+  }
+
+  public toggleDroneThermalMode(): boolean {
+    if (!this.droneActive) return false;
+    this.droneThermalMode = !this.droneThermalMode;
+    this.applyThermalVisualState();
+    gameAudio.playThermalToggle(this.droneThermalMode);
+    if (this.droneThermalMode) {
+      this.runDroneScan(true, false);
+    }
+    this.hudSyncAccum = 0;
+    this.emitHudSnapshot(null, false);
+    return this.droneThermalMode;
+  }
+
+  private applyThermalVisualState(): void {
+    const thermalOn = this.droneActive && this.droneThermalMode;
+    this.container.dataset.droneThermal = thermalOn ? '1' : '0';
+    this.scene.environmentIntensity = thermalOn ? 0.14 : 1.0;
+
+    for (let i = 0; i < this.guards.length; i++) {
+      const g = this.guards[i];
+      if (g.rig.thermalGroup) {
+        g.rig.thermalGroup.visible = thermalOn && g.state !== 'ko';
+      }
+    }
+
+    for (let i = 0; i < this.laserGrids.length; i++) {
+      const lg = this.laserGrids[i];
+      lg.rig.root.visible = thermalOn;
+      lg.rig.beamMat.depthTest = !thermalOn;
+      lg.rig.beamMat.opacity = thermalOn ? 0.94 : 0.45;
+      lg.rig.beamMat.color.setHex(thermalOn ? 0xff2a6d : 0xef4444);
+      for (let p = 0; p < lg.rig.pylonMats.length; p++) {
+        lg.rig.pylonMats[p].depthTest = !thermalOn;
+        lg.rig.pylonMats[p].color.setHex(thermalOn ? 0xfb7185 : 0x991b1b);
+      }
+      for (let b = 0; b < lg.rig.beams.length; b++) {
+        lg.rig.beams[b].renderOrder = thermalOn ? 20 : 0;
+      }
+      for (let p = 0; p < lg.rig.pylons.length; p++) {
+        lg.rig.pylons[p].renderOrder = thermalOn ? 20 : 0;
+      }
+    }
+
+    if (this.droneRig) {
+      this.droneRig.scanMat.color.setHex(thermalOn ? 0xfb923c : 0x22d3ee);
+      this.droneRig.beaconMat.color.setHex(thermalOn ? 0xfb923c : 0x38bdf8);
+      this.droneRig.beaconMat.emissive.setHex(thermalOn ? 0xea580c : 0x0ea5e9);
+    }
+  }
+
+  public triggerDronePulseScan(): boolean {
+    if (!this.droneActive) return false;
+    const eco = this.callbacks.getEconomy();
+    const specs = getReconDroneSpecs(eco.recon);
+    if (this.droneBattery < 2) {
+      this.recallReconDrone('Recon Drone battery depleted — returned to operator');
+      return false;
+    }
+
+    this.droneBattery = stepDroneBattery(this.droneBattery, 1, DRONE_PULSE_BATTERY_COST);
+    this.dronePulseTimer = 0.95;
+    this.callbacks.updateEconomy((prev) => ({
+      ...prev,
+      recon: {
+        ...prev.recon,
+        battery: Math.round(this.droneBattery * 10) / 10,
+      },
+    }));
+
+    this.emitParticles(
+      this.droneX,
+      this.droneY - 0.5,
+      this.droneZ,
+      18,
+      this.droneThermalMode ? 0xfb923c : 0x22d3ee,
+      7.5,
+      1.15,
+    );
+    const spottedNew = this.runDroneScan(true, true, specs.pulseScanRadius);
+    gameAudio.playDronePulseScan(spottedNew);
+    this.emitHudSnapshot(null, false);
+    return true;
+  }
+
+  public flyDroneToCampus(companyId: CompanyId): void {
+    if (!this.droneActive) return;
+    const company = TECH_COMPANIES[companyId];
+    if (!company) return;
+    const eco = this.callbacks.getEconomy();
+    const specs = getReconDroneSpecs(eco.recon);
+    const targetZ = company.z + 20;
+    const clamped = clampDronePosition(this.px, this.pz, company.x, targetZ, specs.maxRange);
+    this.droneBattery = stepDroneBattery(this.droneBattery, 1, 4);
+    this.droneX = clamped.x;
+    this.droneZ = clamped.z;
+    this.droneY = groundHeightAt(this.droneX, this.droneZ) + 18;
+    this.droneCamYaw = Math.atan2(this.droneX - company.x, this.droneZ - company.z);
+    this.droneYaw = this.droneCamYaw + Math.PI;
+    this.droneCamPitch = 0.48;
+    this.dronePulseTimer = 0.85;
+    this.droneRig.root.position.set(this.droneX, this.droneY, this.droneZ);
+    this.droneRig.root.rotation.y = this.droneYaw;
+    this.updateDroneCamera(1);
+    this.runDroneScan(true, true, specs.pulseScanRadius);
+    gameAudio.playDronePulseScan(1);
+    this.emitHudSnapshot(null, false);
+  }
+
+  private runDroneScan(
+    notifyOnFind: boolean,
+    isPulse: boolean,
+    radiusOverride?: number,
+  ): number {
+    const eco = this.callbacks.getEconomy();
+    const specs = getReconDroneSpecs(eco.recon);
+    const scanRadius = radiusOverride ?? specs.scanRadius;
+    const companies = Object.values(TECH_COMPANIES).map((c) => ({
+      id: c.id,
+      name: c.name,
+      x: c.x,
+      z: c.z,
+    }));
+    const camX = this.camera.position.x;
+    const camY = this.camera.position.y;
+    const camZ = this.camera.position.z;
+    const guardSamples = this.guards.map((g) => ({
+      id: g.id,
+      companyId: g.companyId,
+      archetype: g.archetype,
+      x: g.x,
+      z: g.z,
+      hp: g.hp,
+      maxHp: g.maxHp,
+      alerted: g.alerted,
+      ko: g.state === 'ko',
+      hidden: g.hiddenBehindWall,
+      occluded: isSegmentBlockedByBuildings(camX, camY, camZ, g.x, g.y + 1.5, g.z),
+    }));
+
+    const res = evaluateDroneReconScan({
+      recon: eco.recon,
+      droneX: this.droneX,
+      droneZ: this.droneZ,
+      scanRadius,
+      guards: guardSamples,
+      companies,
+      dayNumber: eco.dayNumber,
+      gameTimeMinutes: eco.gameTimeMinutes,
+      isPulse,
+      thermalMode: this.droneThermalMode,
+    });
+
+    if (res.changed || isPulse) {
+      this.callbacks.updateEconomy((prev) => {
+        const latestRes = evaluateDroneReconScan({
+          recon: prev.recon,
+          droneX: this.droneX,
+          droneZ: this.droneZ,
+          scanRadius,
+          guards: guardSamples,
+          companies,
+          dayNumber: prev.dayNumber,
+          gameTimeMinutes: prev.gameTimeMinutes,
+          isPulse,
+          thermalMode: this.droneThermalMode,
+        });
+        let notifications = prev.notifications;
+        if (notifyOnFind && (latestRes.newlySpottedGuardIds.length > 0 || latestRes.newlyScoutedCompanyIds.length > 0)) {
+          const campusNames = latestRes.newlyScoutedCompanyIds
+            .map((id) => TECH_COMPANIES[id]?.name)
+            .filter(Boolean);
+          const guardCount = latestRes.newlySpottedGuardIds.length;
+          const parts: string[] = [];
+          if (guardCount > 0) parts.push(`Spotted ${guardCount} guard${guardCount > 1 ? 's' : ''}`);
+          if (campusNames.length > 0) parts.push(`Scouted ${campusNames.join(', ')} (-35% heist heat)`);
+          notifications = [
+            ...notifications.slice(-3),
+            {
+              id: Date.now(),
+              text: `Drone Recon: ${parts.join(' · ')}`,
+              tone: 'secret',
+              createdAt: Date.now(),
+            },
+          ];
+        }
+        return {
+          ...prev,
+          recon: {
+            ...latestRes.recon,
+            battery: Math.round(this.droneBattery * 10) / 10,
+          },
+          notifications,
+        };
+      });
+    }
+
+    return res.newlySpottedGuardIds.length;
+  }
+
   public resetRun(): void {
     if (this.activeVehicle) {
       this.activeVehicle = null;
@@ -1718,11 +2225,21 @@ export class SanFranciscoEngine {
     this.muzzleFlashTimer = 0;
     this.muzzleFlashGroup.visible = false;
     this.clearSkidMarks();
+    this.droneActive = false;
+    this.droneThermalMode = false;
+    this.droneRig.root.visible = false;
+    this.dronePulseTimer = 0;
+    this.droneBattery = 100;
+    this.container.dataset.droneActive = '0';
+    this.applyThermalVisualState();
     this.photoMode = { ...DEFAULT_PHOTO_MODE };
     this.renderer.domElement.style.filter = 'none';
     this.camera.rotation.z = 0;
     this.container.dataset.lastHitKind = '';
     this.container.dataset.knockedDownCount = '0';
+    for (const g of this.guards) {
+      if (g.rig.spottedRing) g.rig.spottedRing.visible = false;
+    }
     this.postFx.reset();
     this.container.dataset.postfxActive = '0';
     this.container.dataset.postfxIntensity = '0.000';
@@ -1773,6 +2290,10 @@ export class SanFranciscoEngine {
       return;
     }
     if (code === 'Escape') {
+      if (this.droneActive && !this.overlayOpen) {
+        this.recallReconDrone();
+        return;
+      }
       if (this.photoMode.active && !this.overlayOpen) {
         this.togglePhotoMode();
         return;
@@ -1835,7 +2356,7 @@ export class SanFranciscoEngine {
     }
     this.keysHeld.add(code);
 
-    if (this.photoMode.active) return;
+    if (this.photoMode.active || this.droneActive) return;
 
     // Quick weapon switch [1-5]
     const weaponKeys: Record<string, WeaponId> = {
@@ -1861,7 +2382,7 @@ export class SanFranciscoEngine {
 
   private onKeyUp = (e: KeyboardEvent) => {
     this.keysHeld.delete(e.code);
-    if (e.code === 'Space' && this.pvy > 2.5 && !this.activeVehicle && !this.photoMode.active) {
+    if (e.code === 'Space' && this.pvy > 2.5 && !this.activeVehicle && !this.photoMode.active && !this.droneActive) {
       // Variable jump height cut on early Space release
       this.pvy *= 0.48;
     }
@@ -1872,12 +2393,13 @@ export class SanFranciscoEngine {
     this.keysJustPressed.clear();
     this.mouseFireHeld = false;
     this.pointerDragging = false;
+    this.clearTouchInput();
   };
 
   private onMouseDown = (e: MouseEvent) => {
     if (this.phase !== 'playing' || this.overlayOpen) return;
     if (e.target !== this.renderer.domElement) return;
-    if (this.photoMode.active) {
+    if (this.photoMode.active || this.droneActive) {
       this.pointerDragging = true;
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
@@ -1895,7 +2417,7 @@ export class SanFranciscoEngine {
 
   private onMouseUp = (e: MouseEvent) => {
     if (e.button === 0) this.mouseFireHeld = false;
-    if (this.photoMode.active || e.button === 2) this.pointerDragging = false;
+    if (this.photoMode.active || this.droneActive || e.button === 2) this.pointerDragging = false;
   };
 
   private onMouseMove = (e: MouseEvent) => {
@@ -1908,9 +2430,49 @@ export class SanFranciscoEngine {
       if (this.photoMode.active) {
         this.photoCamYaw -= dx * 0.0055;
         this.photoCamPitch = THREE.MathUtils.clamp(this.photoCamPitch + dy * 0.0045, -1.1, 1.1);
+      } else if (this.droneActive) {
+        this.droneCamYaw -= dx * 0.0055;
+        this.droneCamPitch = THREE.MathUtils.clamp(this.droneCamPitch + dy * 0.0045, 0.14, 1.15);
       } else {
         this.camYaw -= dx * 0.0055;
         this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * 0.004, 0.08, 0.72);
+      }
+    }
+  };
+
+  private onCanvasTouchStart = (e: TouchEvent) => {
+    if (this.phase !== 'playing' || this.overlayOpen) return;
+    if (e.target !== this.renderer.domElement) return;
+    if (this.activeLookTouchId === null && e.changedTouches.length > 0) {
+      const t = e.changedTouches[0];
+      this.activeLookTouchId = t.identifier;
+      this.lastLookTouchX = t.clientX;
+      this.lastLookTouchY = t.clientY;
+    }
+  };
+
+  private onCanvasTouchMove = (e: TouchEvent) => {
+    if (this.activeLookTouchId === null || this.phase !== 'playing' || this.overlayOpen) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      const t = e.changedTouches[i];
+      if (t.identifier === this.activeLookTouchId) {
+        e.preventDefault();
+        const dx = t.clientX - this.lastLookTouchX;
+        const dy = t.clientY - this.lastLookTouchY;
+        this.lastLookTouchX = t.clientX;
+        this.lastLookTouchY = t.clientY;
+        this.applyTouchCameraLook(dx, dy);
+        break;
+      }
+    }
+  };
+
+  private onCanvasTouchEnd = (e: TouchEvent) => {
+    if (this.activeLookTouchId === null) return;
+    for (let i = 0; i < e.changedTouches.length; i++) {
+      if (e.changedTouches[i].identifier === this.activeLookTouchId) {
+        this.activeLookTouchId = null;
+        break;
       }
     }
   };
@@ -1936,6 +2498,10 @@ export class SanFranciscoEngine {
     window.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mouseup', this.onMouseUp);
     window.addEventListener('mousemove', this.onMouseMove);
+    this.renderer.domElement.addEventListener('touchstart', this.onCanvasTouchStart, { passive: true });
+    window.addEventListener('touchmove', this.onCanvasTouchMove, { passive: false });
+    window.addEventListener('touchend', this.onCanvasTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', this.onCanvasTouchEnd, { passive: true });
     window.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('resize', this.onResize);
   }
@@ -2675,14 +3241,36 @@ export class SanFranciscoEngine {
     this.skyMat.uniforms.uHorizonColor.value.setRGB(bw.skyHorizonColor.r, bw.skyHorizonColor.g, bw.skyHorizonColor.b);
     this.skyMat.uniforms.uFogColor.value.setRGB(bw.fogColor.r, bw.fogColor.g, bw.fogColor.b);
 
-    // 2. Key sun, hemisphere fill, rim light & tone mapping exposure
-    this.sunLight.intensity = bw.sunIntensity;
-    this.sunLight.color.setRGB(bw.sunColor.r, bw.sunColor.g, bw.sunColor.b);
-    this.hemiLight.intensity = bw.hemiIntensity;
-    this.hemiLight.color.setRGB(bw.hemiSkyColor.r, bw.hemiSkyColor.g, bw.hemiSkyColor.b);
-    this.hemiLight.groundColor.setRGB(bw.hemiGroundColor.r, bw.hemiGroundColor.g, bw.hemiGroundColor.b);
-    this.rimLight.intensity = bw.rimIntensity;
-    this.renderer.toneMappingExposure = bw.exposure;
+    // 2. Key sun, hemisphere fill, rim light & tone mapping exposure (overridden cleanly in Drone FLIR Thermal Mode)
+    if (this.droneActive && this.droneThermalMode) {
+      fog.density = 0.0034;
+      fog.color.setHex(0x030916);
+      (this.scene.background as THREE.Color).setHex(0x030916);
+      this.skyMat.uniforms.uTopColor.value.setHex(0x020610);
+      this.skyMat.uniforms.uHorizonColor.value.setHex(0x071836);
+      this.skyMat.uniforms.uFogColor.value.setHex(0x030916);
+      this.sunLight.intensity = 0.55;
+      this.sunLight.color.setHex(0x1e40af);
+      this.hemiLight.intensity = 0.48;
+      this.hemiLight.color.setHex(0x1e3a8a);
+      this.hemiLight.groundColor.setHex(0x071329);
+      this.rimLight.intensity = 0.35;
+      this.scene.environmentIntensity = 0.14;
+      this.renderer.toneMappingExposure = 0.78;
+      const pulse = 0.84 + Math.sin(this.elapsed * 5.2) * 0.12;
+      for (let i = 0; i < this.laserGrids.length; i++) {
+        this.laserGrids[i].rig.beamMat.opacity = pulse;
+      }
+    } else {
+      this.sunLight.intensity = bw.sunIntensity;
+      this.sunLight.color.setRGB(bw.sunColor.r, bw.sunColor.g, bw.sunColor.b);
+      this.hemiLight.intensity = bw.hemiIntensity;
+      this.hemiLight.color.setRGB(bw.hemiSkyColor.r, bw.hemiSkyColor.g, bw.hemiSkyColor.b);
+      this.hemiLight.groundColor.setRGB(bw.hemiGroundColor.r, bw.hemiGroundColor.g, bw.hemiGroundColor.b);
+      this.rimLight.intensity = bw.rimIntensity;
+      this.scene.environmentIntensity = 1.0;
+      this.renderer.toneMappingExposure = bw.exposure;
+    }
 
     // 3. Wet road surface specular response, street lamps & vehicle headlights
     for (let i = 0; i < this.roadMaterials.length; i++) {
@@ -2751,15 +3339,18 @@ export class SanFranciscoEngine {
     const boost = this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight') ? 2.4 : 1.0;
     const speed = 15 * boost * dt;
 
-    let fwd = 0;
-    let strafe = 0;
-    let vert = 0;
+    let fwd = this.touchInput.moveY;
+    let strafe = this.touchInput.moveX;
+    let vert = (this.touchInput.ascendHeld ? 1 : 0) - (this.touchInput.descendHeld ? 1 : 0);
     if (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp')) fwd += 1;
     if (this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown')) fwd -= 1;
     if (this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight')) strafe += 1;
     if (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft')) strafe -= 1;
     if (this.keysHeld.has('KeyE') || this.keysHeld.has('Space')) vert += 1;
     if (this.keysHeld.has('KeyQ') || this.keysHeld.has('KeyZ')) vert -= 1;
+    fwd = THREE.MathUtils.clamp(fwd, -1, 1);
+    strafe = THREE.MathUtils.clamp(strafe, -1, 1);
+    vert = THREE.MathUtils.clamp(vert, -1, 1);
 
     const sinY = Math.sin(this.photoCamYaw);
     const cosY = Math.cos(this.photoCamYaw);
@@ -2882,33 +3473,39 @@ export class SanFranciscoEngine {
       return;
     }
 
-    // Camera keyboard orbit (Q) + mouse drag
-    if (this.keysHeld.has('KeyQ')) this.camYaw += 2.1 * dt;
-
-    const prompt = this.handleInteractions();
-
-    // Update Player Movement (Vehicle vs On-Foot)
+    let prompt: InteractPrompt | null = null;
     let isMoving = false;
     let isSprinting = false;
 
-    if (this.activeVehicle) {
-      this.updatePlayerDriving(dt);
-      isMoving = Math.abs(this.activeVehicle.speed) > 0.5;
+    if (this.droneActive) {
+      this.updateReconDrone(dt);
     } else {
-      const res = this.updatePlayerOnFoot(dt);
-      isMoving = res.isMoving;
-      isSprinting = res.isSprinting;
-    }
+      // Camera keyboard orbit (Q) + mouse drag
+      if (this.keysHeld.has('KeyQ')) this.camYaw += 2.1 * dt;
 
-    // Auto-fire for rapid carbine or held J key (prevents dropped shots during cooldown/hitstop)
-    this.attackCooldown = Math.max(0, this.attackCooldown - dt);
-    if (this.attackSwingTimer > 0) this.attackSwingTimer = Math.max(0, this.attackSwingTimer - dt);
-    if (
-      this.keysJustPressed.has('KeyJ') ||
-      this.keysHeld.has('KeyJ') ||
-      (this.mouseFireHeld && this.callbacks.getEconomy().inventory.equippedWeapon === 'carbine')
-    ) {
-      this.triggerPlayerAttack();
+      prompt = this.handleInteractions();
+
+      // Update Player Movement (Vehicle vs On-Foot)
+      if (this.activeVehicle) {
+        this.updatePlayerDriving(dt);
+        isMoving = Math.abs(this.activeVehicle.speed) > 0.5;
+      } else {
+        const res = this.updatePlayerOnFoot(dt);
+        isMoving = res.isMoving;
+        isSprinting = res.isSprinting;
+      }
+
+      // Auto-fire for rapid carbine or held J key (prevents dropped shots during cooldown/hitstop)
+      this.attackCooldown = Math.max(0, this.attackCooldown - dt);
+      if (this.attackSwingTimer > 0) this.attackSwingTimer = Math.max(0, this.attackSwingTimer - dt);
+      if (
+        this.keysJustPressed.has('KeyJ') ||
+        this.keysHeld.has('KeyJ') ||
+        ((this.mouseFireHeld || this.touchInput.fireHeld) &&
+          this.callbacks.getEconomy().inventory.equippedWeapon === 'carbine')
+      ) {
+        this.triggerPlayerAttack();
+      }
     }
 
     // Update Security Guards & SFPD Police AI Patrols
@@ -3074,7 +3671,11 @@ export class SanFranciscoEngine {
     }
 
     // Update Camera Rig
-    this.updateCamera(dt);
+    if (this.droneActive) {
+      this.updateDroneCamera(dt);
+    } else {
+      this.updateCamera(dt);
+    }
 
     // Sync HUD snapshot at ~10Hz
     this.hudSyncAccum += dt;
@@ -3086,9 +3687,126 @@ export class SanFranciscoEngine {
     this.keysJustPressed.clear();
   }
 
+  private updateReconDrone(dt: number): void {
+    const eco = this.callbacks.getEconomy();
+    const specs = getReconDroneSpecs(eco.recon);
+
+    this.droneBattery = stepDroneBattery(this.droneBattery, dt, specs.batteryDrainPerSec);
+    if (this.droneBattery <= 0) {
+      this.recallReconDrone('Recon Drone battery depleted — returned to operator');
+      return;
+    }
+
+    if (this.keysJustPressed.has('KeyF')) {
+      this.triggerDronePulseScan();
+    }
+    if (this.keysJustPressed.has('KeyT')) {
+      this.toggleDroneThermalMode();
+    }
+
+    let fwd = this.touchInput.moveY;
+    let strafe = this.touchInput.moveX;
+    let vert = (this.touchInput.ascendHeld ? 1 : 0) - (this.touchInput.descendHeld ? 1 : 0);
+    if (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp')) fwd += 1;
+    if (this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown')) fwd -= 1;
+    if (this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight')) strafe += 1;
+    if (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft')) strafe -= 1;
+    if (this.keysHeld.has('KeyE') || this.keysHeld.has('Space')) vert += 1;
+    if (this.keysHeld.has('KeyQ') || this.keysHeld.has('KeyZ')) vert -= 1;
+    vert = THREE.MathUtils.clamp(vert, -1, 1);
+
+    const mag = Math.hypot(fwd, strafe);
+    if (mag > 0.01) {
+      const clampMag = Math.min(1, mag);
+      fwd = (fwd / mag) * clampMag;
+      strafe = (strafe / mag) * clampMag;
+      const sinY = Math.sin(this.droneCamYaw);
+      const cosY = Math.cos(this.droneCamYaw);
+      const step = specs.flightSpeed * dt;
+      const targetX = this.droneX + (-sinY * fwd + cosY * strafe) * step;
+      const targetZ = this.droneZ + (-cosY * fwd - sinY * strafe) * step;
+      const clamped = clampDronePosition(this.px, this.pz, targetX, targetZ, specs.maxRange);
+      this.droneX = THREE.MathUtils.clamp(clamped.x, -110, 110);
+      this.droneZ = THREE.MathUtils.clamp(clamped.z, -120, 110);
+      this.droneYaw = Math.atan2(-sinY * fwd + cosY * strafe, -cosY * fwd - sinY * strafe);
+    }
+
+    const groundY = groundHeightAt(this.droneX, this.droneZ);
+    this.droneY = THREE.MathUtils.clamp(
+      this.droneY + vert * specs.verticalSpeed * dt,
+      groundY + specs.minAltitude,
+      groundY + specs.maxAltitude,
+    );
+
+    const hoverY = this.droneY + Math.sin(this.elapsed * 3.8) * 0.14;
+    this.droneRig.root.position.set(this.droneX, hoverY, this.droneZ);
+    this.droneRig.root.rotation.y = this.droneYaw;
+    this.droneRig.bodyGroup.rotation.x = fwd * 0.18;
+    this.droneRig.bodyGroup.rotation.z = -strafe * 0.18;
+
+    for (let i = 0; i < this.droneRig.rotors.length; i++) {
+      this.droneRig.rotors[i].rotation.z += dt * (i % 2 === 0 ? 34 : -34);
+    }
+
+    if (this.dronePulseTimer > 0) {
+      this.dronePulseTimer = Math.max(0, this.dronePulseTimer - dt);
+      const p = 1 - this.dronePulseTimer / 0.95;
+      const ringScale = 1 + p * 8.5;
+      this.droneRig.scanRing.scale.set(ringScale, ringScale, 1);
+      this.droneRig.scanMat.opacity = 0.55 * (1 - p);
+    } else {
+      const idleScale = 1 + Math.sin(this.elapsed * 2.8) * 0.14;
+      this.droneRig.scanRing.scale.set(idleScale, idleScale, 1);
+      this.droneRig.scanMat.opacity = 0.22;
+    }
+
+    // Continuous passive scan + 2Hz battery state sync
+    this.runDroneScan(true, false);
+    this.droneBatterySyncAccum += dt;
+    if (this.droneBatterySyncAccum >= 0.45) {
+      this.droneBatterySyncAccum = 0;
+      const roundedBat = Math.round(this.droneBattery * 10) / 10;
+      this.callbacks.updateEconomy((prev) => {
+        if (Math.abs(prev.recon.battery - roundedBat) < 0.2) return prev;
+        return {
+          ...prev,
+          recon: { ...prev.recon, battery: roundedBat },
+        };
+      });
+    }
+  }
+
+  private updateDroneCamera(dt: number): void {
+    const sinY = Math.sin(this.droneCamYaw);
+    const cosY = Math.cos(this.droneCamYaw);
+    const cosP = Math.cos(this.droneCamPitch);
+    const sinP = Math.sin(this.droneCamPitch);
+
+    const chaseDist = 5.4;
+    const desiredX = this.droneX + sinY * chaseDist * cosP;
+    const desiredY = this.droneY + 1.6 + sinP * chaseDist * 0.85;
+    const desiredZ = this.droneZ + cosY * chaseDist * cosP;
+
+    const targetLookX = this.droneX - sinY * 16;
+    const targetLookY = Math.max(groundHeightAt(this.droneX, this.droneZ) + 1.0, this.droneY - 11.5);
+    const targetLookZ = this.droneZ - cosY * 16;
+
+    const damp = dt >= 1 ? 1 : 1 - Math.exp(-9 * dt);
+    this.camPos.lerp(_v3.set(desiredX, desiredY, desiredZ), damp);
+    this.camLook.lerp(_v1.set(targetLookX, targetLookY, targetLookZ), damp);
+
+    this.camera.position.copy(this.camPos);
+    this.camera.lookAt(this.camLook);
+    if (Math.abs(this.camera.fov - 66) > 0.05) {
+      this.camera.fov += (66 - this.camera.fov) * damp;
+      this.camera.updateProjectionMatrix();
+    }
+    this.camera.updateMatrixWorld();
+  }
+
   private updatePlayerOnFoot(dt: number): { isMoving: boolean; isSprinting: boolean } {
-    let inputX = 0;
-    let inputZ = 0;
+    let inputX = this.touchInput.moveX;
+    let inputZ = -this.touchInput.moveY;
     if (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp')) inputZ -= 1;
     if (this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown')) inputZ += 1;
     if (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft')) inputX -= 1;
@@ -3096,18 +3814,22 @@ export class SanFranciscoEngine {
 
     const eco = this.callbacks.getEconomy();
     const outfitFx = computeOutfitWeatherEffects(eco.appearance.outfitId, this.weatherState);
-    const isMoving = inputX !== 0 || inputZ !== 0;
+    const rawMag = Math.hypot(inputX, inputZ);
+    const isMoving = rawMag > 0.02;
     const wantsSprint =
-      (this.keysHeld.has('ShiftLeft') || this.keysHeld.has('ShiftRight')) &&
+      (this.keysHeld.has('ShiftLeft') ||
+        this.keysHeld.has('ShiftRight') ||
+        this.touchInput.sprintHeld ||
+        this.touchInput.autoSprint) &&
       isMoving &&
       eco.vitals.stamina > 2;
 
-    const maxSpeed = (wantsSprint ? 12.6 : 7.0) * outfitFx.moveSpeedMultiplier;
+    const analogScale = Math.min(1, rawMag);
+    const maxSpeed = (wantsSprint ? 12.6 : 7.0) * outfitFx.moveSpeedMultiplier * analogScale;
 
     if (isMoving) {
-      const len = Math.hypot(inputX, inputZ);
-      inputX /= len;
-      inputZ /= len;
+      inputX /= rawMag;
+      inputZ /= rawMag;
       // Rotate movement vector by camera yaw
       const sinY = Math.sin(this.camYaw);
       const cosY = Math.cos(this.camYaw);
@@ -3226,13 +3948,21 @@ export class SanFranciscoEngine {
 
   private updatePlayerDriving(dt: number): void {
     const v = this.activeVehicle!;
-    const throttle =
+    const kbThrottle =
       (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp') ? 1 : 0) -
       (this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown') ? 1 : 0);
-    const steer =
+    const touchThrottle =
+      (this.touchInput.gasHeld ? 1 : 0) - (this.touchInput.reverseHeld ? 1 : 0) + this.touchInput.moveY;
+    const throttle = THREE.MathUtils.clamp(kbThrottle + touchThrottle, -1, 1);
+
+    const kbSteer =
       (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft') ? 1 : 0) -
       (this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight') ? 1 : 0);
-    const braking = this.keysHeld.has('Space');
+    const touchSteer =
+      (this.touchInput.steerLeftHeld ? 1 : 0) - (this.touchInput.steerRightHeld ? 1 : 0) - this.touchInput.moveX;
+    const steer = THREE.MathUtils.clamp(kbSteer + touchSteer, -1, 1);
+
+    const braking = this.keysHeld.has('Space') || this.touchInput.brakeHeld;
 
     const grip = this.blendedWeather.vehicleGripMultiplier;
     if (braking) {
@@ -3345,8 +4075,8 @@ export class SanFranciscoEngine {
     this.pz = v.z;
     this.pyaw = v.yaw + v.driftYawOffset;
 
-    // Gently follow behind vehicle direction when not dragging mouse
-    if (!this.pointerDragging && Math.abs(v.speed) > 2) {
+    // Gently follow behind vehicle direction when not dragging mouse or touch-looking
+    if (!this.pointerDragging && this.activeLookTouchId === null && Math.abs(v.speed) > 2) {
       const targetCamYaw = v.yaw + Math.PI;
       let diff = targetCamYaw - this.camYaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -3618,6 +4348,7 @@ export class SanFranciscoEngine {
         this.applyCombatLimbPose(g.rig, g.physics, true);
         g.rig.root.position.set(g.x, g.y + g.physics.airY + downDrop, g.z);
         g.rig.root.rotation.y = g.yaw;
+        if (g.rig.thermalGroup) g.rig.thermalGroup.visible = false;
 
         g.stateTimer -= dt;
         if (g.stateTimer <= 0) {
@@ -3631,6 +4362,7 @@ export class SanFranciscoEngine {
           resetCombatPhysicsState(g.physics);
           g.rig.bodyGroup.rotation.set(0, 0, 0);
           g.rig.root.position.set(g.x, g.y, g.z);
+          if (g.rig.thermalGroup) g.rig.thermalGroup.visible = this.droneActive && this.droneThermalMode;
         }
         continue;
       }
@@ -3644,7 +4376,20 @@ export class SanFranciscoEngine {
         g.rig.root.position.set(g.x, g.y + g.physics.airY + downDrop, g.z);
         g.rig.root.rotation.y = g.yaw;
         if (g.rig.telegraphRing) g.rig.telegraphRing.visible = false;
+        if (g.rig.spottedRing) g.rig.spottedRing.visible = false;
+        if (g.rig.thermalGroup) g.rig.thermalGroup.visible = this.droneActive && this.droneThermalMode;
         continue;
+      }
+
+      if (g.rig.spottedRing) {
+        const isSpotted = Boolean(economy.recon.spottedGuards[g.id]);
+        g.rig.spottedRing.visible = isSpotted;
+        if (isSpotted) {
+          g.rig.spottedRing.rotation.z += dt * 2.4;
+        }
+      }
+      if (g.rig.thermalGroup) {
+        g.rig.thermalGroup.visible = this.droneActive && this.droneThermalMode;
       }
 
       if (g.stunTimer > 0) {
@@ -3678,8 +4423,9 @@ export class SanFranciscoEngine {
       }
 
       if (!g.alerted) {
-        // Calm campus patrol loop (slightly slower patrol in fog/rain)
-        const patrolX = g.homeX + Math.sin(this.elapsed * 0.65 + g.homeZ) * 4.5;
+        // Calm campus patrol loop (hidden guards keep tighter rear-wing patrol so they stay behind cover)
+        const patrolAmp = g.hiddenBehindWall ? 1.0 : 4.5;
+        const patrolX = g.homeX + Math.sin(this.elapsed * 0.65 + g.homeZ) * patrolAmp;
         const pdx = patrolX - g.x;
         const step = Math.sign(pdx) * Math.min(Math.abs(pdx), 1.8 * guardSpeedMult * dt);
         g.x += step;
@@ -4307,8 +5053,9 @@ export class SanFranciscoEngine {
         x: g.x,
         z: g.z,
         kind: 'guard',
-        color: g.alerted ? '#ef4444' : '#f59e0b',
+        color: g.alerted ? '#ef4444' : economy.recon.spottedGuards[g.id] ? '#22d3ee' : '#f59e0b',
         alerted: g.alerted,
+        spotted: Boolean(economy.recon.spottedGuards[g.id]),
       });
     }
     let activePoliceCount = 0;
@@ -4357,6 +5104,8 @@ export class SanFranciscoEngine {
     }
     this.container.dataset.knockedDownCount = String(knockedDownCount);
 
+    this.camera.updateMatrixWorld();
+
     const projectedDamageNumbers: FloatingDamageNumber[] = [];
     for (let i = 0; i < this.damageEvents.length; i++) {
       const ev = this.damageEvents[i];
@@ -4364,6 +5113,86 @@ export class SanFranciscoEngine {
       const hudNum = buildHudDamageNumber(ev, _projVec.x, _projVec.y, _projVec.z);
       if (hudNum) {
         projectedDamageNumbers.push(hudNum);
+      }
+    }
+
+    // Project Drone Recon Threat Markers & Security Laser Grids onto screen when Drone Feed is live
+    const droneGuardMarkers: DroneGuardMarker[] = [];
+    const droneLaserMarkers: DroneLaserGridMarker[] = [];
+    const droneSpecs = getReconDroneSpecs(economy.recon);
+    let nearestCampusId: CompanyId | null = null;
+    let nearestCampusName: string | null = null;
+    let nearestCampusDistance: number | null = null;
+
+    if (this.droneActive) {
+      for (const c of Object.values(TECH_COMPANIES)) {
+        const cd = Math.hypot(c.x - this.droneX, c.z - this.droneZ);
+        if (nearestCampusDistance === null || cd < nearestCampusDistance) {
+          nearestCampusDistance = Math.round(cd);
+          nearestCampusId = c.id;
+          nearestCampusName = c.name;
+        }
+      }
+
+      const camX = this.camera.position.x;
+      const camY = this.camera.position.y;
+      const camZ = this.camera.position.z;
+
+      for (let i = 0; i < this.guards.length; i++) {
+        const g = this.guards[i];
+        if (g.state === 'ko') continue;
+        const dist = Math.hypot(g.x - this.droneX, g.z - this.droneZ);
+        if (dist > 38) continue;
+        const occluded = isSegmentBlockedByBuildings(camX, camY, camZ, g.x, g.y + 1.5, g.z);
+        if (!this.droneThermalMode && occluded) continue;
+
+        _projVec.set(g.x, g.y + (g.hiddenBehindWall ? 0.85 : 2.35), g.z).project(this.camera);
+        const marker = projectGuardMarkerToHud({
+          id: g.id,
+          companyId: g.companyId,
+          archetype: g.archetype,
+          label: `${TECH_COMPANIES[g.companyId].ticker} ${formatGuardRoleLabel(g.archetype)}`,
+          hp: g.hp,
+          maxHp: g.maxHp,
+          alerted: g.alerted,
+          spotted: Boolean(economy.recon.spottedGuards[g.id]),
+          distanceMeters: dist,
+          ndcX: _projVec.x,
+          ndcY: _projVec.y,
+          ndcZ: _projVec.z,
+          occluded,
+          hidden: g.hiddenBehindWall,
+        });
+        if (marker) {
+          droneGuardMarkers.push(marker);
+        }
+      }
+
+      for (let i = 0; i < this.laserGrids.length; i++) {
+        const lg = this.laserGrids[i];
+        const dist = Math.hypot(lg.spec.x - this.droneX, lg.spec.z - this.droneZ);
+        if (dist > 38) continue;
+        const targetY = lg.y + lg.spec.yOffset;
+        const occluded =
+          lg.spec.interior ||
+          isSegmentBlockedByBuildings(camX, camY, camZ, lg.spec.x, targetY, lg.spec.z);
+        if (!this.droneThermalMode && occluded) continue;
+
+        _projVec.set(lg.spec.x, lg.y + lg.spec.height + 0.35, lg.spec.z).project(this.camera);
+        const laserMarker = projectLaserGridMarkerToHud({
+          id: lg.spec.id,
+          companyId: lg.spec.companyId,
+          label: lg.spec.label,
+          beamCount: lg.spec.beamCount,
+          distanceMeters: dist,
+          occluded,
+          ndcX: _projVec.x,
+          ndcY: _projVec.y,
+          ndcZ: _projVec.z,
+        });
+        if (laserMarker) {
+          droneLaserMarkers.push(laserMarker);
+        }
       }
     }
 
@@ -4380,8 +5209,8 @@ export class SanFranciscoEngine {
     this.callbacks.onHudUpdate({
       playerX: this.px,
       playerZ: this.pz,
-      playerYaw: this.camYaw,
-      district: getDistrictName(this.px, this.pz),
+      playerYaw: this.droneActive ? this.droneCamYaw : this.camYaw,
+      district: getDistrictName(this.droneActive ? this.droneX : this.px, this.droneActive ? this.droneZ : this.pz),
       weather: this.weatherState,
       inVehicle: this.activeVehicle !== null,
       vehicleName: this.activeVehicle?.name ?? '',
@@ -4395,6 +5224,26 @@ export class SanFranciscoEngine {
       hitMarker: this.activeHitMarker,
       damageNumbers: projectedDamageNumbers,
       photoMode: { ...this.photoMode },
+      droneMode: {
+        active: this.droneActive,
+        thermalMode: this.droneThermalMode,
+        battery: Math.round(this.droneActive ? this.droneBattery : economy.recon.battery),
+        batteryPacks: economy.recon.batteryPacks,
+        upgradedOptics: economy.recon.upgradedOptics,
+        altitudeMeters: Math.max(1, Math.round(this.droneY - groundHeightAt(this.droneX, this.droneZ))),
+        scanRadiusMeters: droneSpecs.scanRadius,
+        distanceFromPlayerMeters: Math.round(Math.hypot(this.droneX - this.px, this.droneZ - this.pz)),
+        maxRangeMeters: droneSpecs.maxRange,
+        droneX: this.droneX,
+        droneZ: this.droneZ,
+        pulseActive: this.dronePulseTimer > 0,
+        laserGridsDetected: droneLaserMarkers.length,
+        nearestCampusId,
+        nearestCampusName,
+        nearestCampusDistance,
+      },
+      droneGuardMarkers,
+      droneLaserMarkers,
       minimapActors: actors,
       nearbyNpcs: this.getLocalNpcTargets(5),
     });
@@ -4448,6 +5297,10 @@ export class SanFranciscoEngine {
     window.removeEventListener('mousedown', this.onMouseDown);
     window.removeEventListener('mouseup', this.onMouseUp);
     window.removeEventListener('mousemove', this.onMouseMove);
+    this.renderer.domElement.removeEventListener('touchstart', this.onCanvasTouchStart);
+    window.removeEventListener('touchmove', this.onCanvasTouchMove);
+    window.removeEventListener('touchend', this.onCanvasTouchEnd);
+    window.removeEventListener('touchcancel', this.onCanvasTouchEnd);
     window.removeEventListener('contextmenu', this.onContextMenu);
     window.removeEventListener('resize', this.onResize);
 

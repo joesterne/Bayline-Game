@@ -52,11 +52,25 @@ import { SanFranciscoEngine } from './game/SanFranciscoEngine';
 import { getDistrictName, PLAYER_SPAWN } from './game/sfMap';
 import { executeFastTravel } from './game/fastTravel';
 import {
+  applyOutfitUnlocks,
   buyOrEquipOutfit,
   setPlayerHairColor,
   setPlayerHeadgear,
   setPlayerSkinTone,
 } from './game/wardrobe';
+import {
+  buyDroneBatteryPack,
+  buyDroneOpticsUpgrade,
+  DEFAULT_DRONE_MODE_HUD,
+  rechargeDroneBattery,
+} from './game/reconDrone';
+import {
+  detectDefaultTouchUiEnabled,
+  readStoredTouchPreference,
+  TouchUiPreference,
+  writeStoredTouchPreference,
+} from './game/touchControls';
+import { TouchActionType } from './components/TouchControlsOverlay';
 import {
   ActiveOverlay,
   CompanyId,
@@ -93,6 +107,16 @@ export default function App() {
   const [phoneTab, setPhoneTab] = useState<PhoneAppTab>('missions');
   const [activeCampus, setActiveCampus] = useState<CompanyId>('aether');
   const [muted, setMuted] = useState(false);
+  const [touchPreference, setTouchPreference] = useState<TouchUiPreference>(() => readStoredTouchPreference());
+  const [touchUiEnabled, setTouchUiEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return detectDefaultTouchUiEnabled({
+      hasCoarsePointer: window.matchMedia?.('(pointer: coarse)').matches ?? false,
+      maxTouchPoints: navigator.maxTouchPoints ?? 0,
+      viewportWidth: window.innerWidth,
+      preference: readStoredTouchPreference(),
+    });
+  });
   const [npcChatTarget, setNpcChatTarget] = useState<NpcChatTarget | null>(null);
   const [npcThreads, setNpcThreads] = useState<Record<string, NpcChatMessage[]>>({});
   const [npcSpeedMode, setNpcSpeedMode] = useState<NpcSpeedMode>('standard');
@@ -129,6 +153,9 @@ export default function App() {
     hitMarker: null,
     damageNumbers: [],
     photoMode: { ...DEFAULT_PHOTO_MODE },
+    droneMode: { ...DEFAULT_DRONE_MODE_HUD },
+    droneGuardMarkers: [],
+    droneLaserMarkers: [],
     minimapActors: [],
     nearbyNpcs: [],
   });
@@ -158,22 +185,84 @@ export default function App() {
   }, [economy.appearance]);
 
   const prevUnlockedCountRef = useRef(economy.unlockedAchievements.length);
+  const prevOwnedOutfitsCountRef = useRef(economy.ownedOutfits.length);
   useEffect(() => {
     const count = economy.unlockedAchievements.length;
-    if (count > prevUnlockedCountRef.current) {
+    const outfitCount = economy.ownedOutfits.length;
+    if (count > prevUnlockedCountRef.current || outfitCount > prevOwnedOutfitsCountRef.current) {
       gameAudio.playCash();
     }
     prevUnlockedCountRef.current = count;
-  }, [economy.unlockedAchievements.length]);
+    prevOwnedOutfitsCountRef.current = outfitCount;
+  }, [economy.unlockedAchievements.length, economy.ownedOutfits.length]);
 
   const updateEconomy = useCallback((updater: (prev: EconomyState) => EconomyState) => {
-    setEconomy((prev) => {
-      const rawNext = updater(prev);
-      const { state: withAchievements } = applyAchievementUnlocks(rawNext);
-      economyRef.current = withAchievements;
-      return withAchievements;
+    const rawNext = updater(economyRef.current);
+    const { state: withAchievements } = applyAchievementUnlocks(rawNext);
+    const { state: withOutfits } = applyOutfitUnlocks(withAchievements);
+    economyRef.current = withOutfits;
+    setEconomy(withOutfits);
+  }, []);
+
+  useEffect(() => {
+    const syncTouchUi = () => {
+      setTouchUiEnabled(
+        detectDefaultTouchUiEnabled({
+          hasCoarsePointer: window.matchMedia?.('(pointer: coarse)').matches ?? false,
+          maxTouchPoints: navigator.maxTouchPoints ?? 0,
+          viewportWidth: window.innerWidth,
+          preference: touchPreference,
+        }),
+      );
+    };
+    syncTouchUi();
+    window.addEventListener('resize', syncTouchUi);
+    return () => window.removeEventListener('resize', syncTouchUi);
+  }, [touchPreference]);
+
+  const handleToggleTouchUi = useCallback(() => {
+    setTouchUiEnabled((prev) => {
+      const next = !prev;
+      const nextPref: TouchUiPreference = next ? 'on' : 'off';
+      setTouchPreference(nextPref);
+      writeStoredTouchPreference(nextPref);
+      if (!next) {
+        engineRef.current?.clearTouchInput();
+      }
+      gameAudio.playUiClick();
+      return next;
     });
   }, []);
+
+  const handleTouchMove = useCallback((x: number, y: number, autoSprint: boolean) => {
+    engineRef.current?.setTouchMove(x, y, autoSprint);
+  }, []);
+
+  const handleTouchAction = useCallback((action: TouchActionType, active: boolean) => {
+    engineRef.current?.setTouchAction(action, active);
+  }, []);
+
+  const handleTouchJumpStart = useCallback(() => {
+    engineRef.current?.triggerTouchJump();
+  }, []);
+
+  const handleTouchJumpEnd = useCallback(() => {
+    engineRef.current?.releaseTouchJump();
+  }, []);
+
+  const handleTouchInteract = useCallback(() => {
+    engineRef.current?.triggerTouchInteract();
+  }, []);
+
+  const handleCycleWeapon = useCallback(() => {
+    const owned = economyRef.current.inventory.ownedWeapons;
+    if (owned.length <= 1) return;
+    const currIdx = owned.indexOf(economyRef.current.inventory.equippedWeapon);
+    const nextWeapon = owned[(currIdx + 1) % owned.length];
+    updateEconomy((prev) => equipWeapon(prev, nextWeapon));
+    engineRef.current?.syncEquippedWeaponMesh(nextWeapon);
+    gameAudio.playUiClick();
+  }, [updateEconomy]);
 
   const handleToggleMute = useCallback(() => {
     setMuted((prev) => {
@@ -272,6 +361,7 @@ export default function App() {
   const handleRestart = useCallback(() => {
     const fresh = createInitialEconomyState();
     prevUnlockedCountRef.current = 0;
+    prevOwnedOutfitsCountRef.current = fresh.ownedOutfits.length;
     economyRef.current = fresh;
     setEconomy(fresh);
     setNpcThreads({});
@@ -704,6 +794,53 @@ export default function App() {
     [updateEconomy],
   );
 
+  const handleDeployReconDrone = useCallback(() => {
+    const res = engineRef.current?.deployReconDrone();
+    if (res?.ok) {
+      setOverlay('none');
+    }
+  }, []);
+
+  const handleRecallReconDrone = useCallback(() => {
+    engineRef.current?.recallReconDrone();
+  }, []);
+
+  const handlePulseDroneScan = useCallback(() => {
+    engineRef.current?.triggerDronePulseScan();
+  }, []);
+
+  const handleFlyDroneToCampus = useCallback((companyId: CompanyId) => {
+    engineRef.current?.flyDroneToCampus(companyId);
+  }, []);
+
+  const handleToggleDroneThermal = useCallback(() => {
+    engineRef.current?.toggleDroneThermalMode();
+  }, []);
+
+  const handleRechargeDrone = useCallback(() => {
+    updateEconomy((prev) => {
+      const res = rechargeDroneBattery(prev);
+      if (res.ok) gameAudio.playUiClick();
+      return res.state;
+    });
+  }, [updateEconomy]);
+
+  const handleBuyDroneBattery = useCallback(() => {
+    updateEconomy((prev) => {
+      const res = buyDroneBatteryPack(prev);
+      if (res.ok) gameAudio.playCash();
+      return res.state;
+    });
+  }, [updateEconomy]);
+
+  const handleBuyDroneOptics = useCallback(() => {
+    updateEconomy((prev) => {
+      const res = buyDroneOpticsUpgrade(prev);
+      if (res.ok) gameAudio.playCash();
+      return res.state;
+    });
+  }, [updateEconomy]);
+
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#0b0f17]">
       {/* Isolated WebGL Canvas Container — React HUD updates never unmount this */}
@@ -741,6 +878,14 @@ export default function App() {
           economy={economy}
           hud={hud}
           muted={muted}
+          touchUiEnabled={touchUiEnabled}
+          onToggleTouchUi={handleToggleTouchUi}
+          onTouchMove={handleTouchMove}
+          onTouchAction={handleTouchAction}
+          onTouchJumpStart={handleTouchJumpStart}
+          onTouchJumpEnd={handleTouchJumpEnd}
+          onTouchInteract={handleTouchInteract}
+          onCycleWeapon={handleCycleWeapon}
           onEquipWeapon={handleEquipWeapon}
           onOpenInventory={() => {
             gameAudio.playUiClick();
@@ -790,6 +935,10 @@ export default function App() {
               ],
             }));
           }}
+          onRecallDrone={handleRecallReconDrone}
+          onPulseDroneScan={handlePulseDroneScan}
+          onFlyDroneToCampus={handleFlyDroneToCampus}
+          onToggleDroneThermal={handleToggleDroneThermal}
           onToggleMute={handleToggleMute}
           onPause={() => setPhase('paused')}
         />
@@ -802,6 +951,8 @@ export default function App() {
           onUseConsumable={handleUseConsumable}
           onFenceSecret={handleFenceSecret}
           onLeakSecret={handleLeakSecret}
+          onDeployDrone={handleDeployReconDrone}
+          onRechargeDrone={handleRechargeDrone}
           onOpenArmory={() => {
             setPhoneTab('armory');
             setOverlay('phone');
@@ -848,6 +999,8 @@ export default function App() {
           onBuyOrSummonVehicle={handleBuyOrSummonVehicle}
           onBuyWeaponOrAmmo={handleBuyWeaponOrAmmo}
           onBuyConsumable={handleBuyConsumable}
+          onBuyDroneBattery={handleBuyDroneBattery}
+          onBuyDroneOptics={handleBuyDroneOptics}
           onClose={() => setOverlay('none')}
         />
       )}

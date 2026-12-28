@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { formatMoney, getCityNewsImpact } from '../game/economy';
 import { getAdjustedStorePrice } from '../game/news';
 import {
@@ -12,6 +12,7 @@ import {
 } from '../game/types';
 import {
   computeOutfitWeatherEffects,
+  evaluateOutfitUnlockProgress,
   HAIR_COLORS,
   HEADGEAR_STYLES,
   OUTFIT_ORDER,
@@ -70,6 +71,8 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
   onSelectOrBuyOutfit,
   onClose,
 }) => {
+  const [outfitFilter, setOutfitFilter] = useState<'all' | 'unlocked' | 'locked'>('all');
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.code === 'Escape') {
@@ -81,7 +84,25 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
-  const { appearance, ownedOutfits, cash } = economy;
+
+  const { appearance, cash } = economy;
+  const unlockMap = useMemo(() => evaluateOutfitUnlockProgress(economy), [economy]);
+  const unlockedCount = useMemo(
+    () => OUTFIT_ORDER.filter((id) => unlockMap[id]?.owned).length,
+    [unlockMap],
+  );
+  const lockedCount = OUTFIT_ORDER.length - unlockedCount;
+  const visibleOutfits = useMemo(
+    () =>
+      OUTFIT_ORDER.filter((id) => {
+        const owned = unlockMap[id]?.owned ?? false;
+        if (outfitFilter === 'unlocked') return owned;
+        if (outfitFilter === 'locked') return !owned;
+        return true;
+      }),
+    [outfitFilter, unlockMap],
+  );
+
   const equippedOutfit = OUTFITS[appearance.outfitId];
   const equippedSkin = SKIN_TONES[appearance.skinToneId];
   const equippedHair = HAIR_COLORS[appearance.hairColorId];
@@ -120,10 +141,12 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
             <h2 className="font-display text-3xl font-bold tracking-wide text-white uppercase">
               Character &amp; Wardrobe
             </h2>
-            <div className="flex items-center gap-2 text-xs font-mono-num text-slate-300">
-              <span>City Weather: <strong className="text-white">{weatherProfile.label}</strong></span>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono-num text-slate-300">
+              <span className="whitespace-nowrap">City Weather: <strong className="text-white">{weatherProfile.label}</strong></span>
               <span aria-hidden="true">·</span>
-              <span>Cash: <strong className="text-emerald-400">{formatMoney(cash)}</strong></span>
+              <span className="whitespace-nowrap">Outfits: <strong className="text-amber-300" data-testid="wardrobe-unlock-count">{unlockedCount}/{OUTFIT_ORDER.length}</strong></span>
+              <span className="hidden sm:inline" aria-hidden="true">·</span>
+              <span className="whitespace-nowrap">Cash: <strong className="text-emerald-400">{formatMoney(cash)}</strong></span>
             </div>
           </div>
 
@@ -234,9 +257,9 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
                   )}
                 </svg>
 
-                <div className="absolute bottom-2.5 left-3 right-3 flex items-baseline justify-between text-[11px] font-mono-num text-slate-100 hud-text-shadow">
-                  <span className="font-bold uppercase tracking-wide">{equippedOutfit.name}</span>
-                  <span className="text-slate-200">{HEADGEAR_STYLES[appearance.headgearId].label}</span>
+                <div className="absolute bottom-2.5 left-3 right-3 flex items-baseline justify-between gap-2 text-[11px] font-mono-num text-slate-100 hud-text-shadow">
+                  <span className="font-bold uppercase tracking-wide truncate">{equippedOutfit.name}</span>
+                  <span className="text-slate-200 whitespace-nowrap shrink-0">{HEADGEAR_STYLES[appearance.headgearId].label}</span>
                 </div>
               </div>
 
@@ -428,108 +451,209 @@ export const CharacterModal: React.FC<CharacterModalProps> = ({
               </div>
             </section>
 
-            {/* Weather-Dependent Clothing Options */}
-            <section className="flex flex-col gap-2">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 className="text-sm font-bold text-slate-100">Weather-Dependent Clothing</h3>
-                <span className="text-xs text-slate-400">
-                  Modifiers shown for current <strong className="text-slate-200">{weatherProfile.label}</strong> weather
-                </span>
+            {/* Weather-Dependent & Unlockable Outfits */}
+            <section className="flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-100">
+                    Wardrobe &amp; Unlockable Outfits
+                  </h3>
+                  <span className="text-xs text-slate-400">
+                    {unlockedCount} of {OUTFIT_ORDER.length} unlocked · Modifiers active for <strong className="text-slate-200">{weatherProfile.label}</strong>
+                  </span>
+                </div>
+
+                <div
+                  className="flex items-center gap-1 p-1 bg-slate-900/90 border border-white/10"
+                  role="tablist"
+                  aria-label="Filter outfits"
+                >
+                  {(
+                    [
+                      { id: 'all', label: `All (${OUTFIT_ORDER.length})` },
+                      { id: 'unlocked', label: `Unlocked (${unlockedCount})` },
+                      { id: 'locked', label: `Locked (${lockedCount})` },
+                    ] as const
+                  ).map((tab) => {
+                    const active = outfitFilter === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        data-testid={`outfit-filter-${tab.id}`}
+                        onClick={() => setOutfitFilter(tab.id)}
+                        className={`px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          active
+                            ? 'bg-[#e05a33] text-white'
+                            : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="flex flex-col gap-2">
-                {OUTFIT_ORDER.map((id) => {
-                  const def = OUTFITS[id];
-                  const owned = ownedOutfits.includes(id);
-                  const equipped = appearance.outfitId === id;
-                  const fx = computeOutfitWeatherEffects(id, weather);
-                  const meta = ratingMeta(fx.rating);
-                  const adjustedPrice = getAdjustedStorePrice(def.price, priceMult);
-                  const canAfford = cash >= adjustedPrice;
+                {visibleOutfits.length === 0 ? (
+                  <div
+                    className="p-4 text-xs text-slate-400"
+                    style={{
+                      backgroundColor: '#141c2b',
+                      border: '1px solid rgba(255,255,255,0.09)',
+                    }}
+                  >
+                    Every outfit in San Francisco has been unlocked!
+                  </div>
+                ) : (
+                  visibleOutfits.map((id) => {
+                    const def = OUTFITS[id];
+                    const prog = unlockMap[id];
+                    const owned = prog?.owned ?? false;
+                    const equipped = appearance.outfitId === id;
+                    const fx = computeOutfitWeatherEffects(id, weather);
+                    const meta = ratingMeta(fx.rating);
+                    const adjustedPrice = getAdjustedStorePrice(def.price, priceMult);
+                    const canAfford = cash >= adjustedPrice;
+                    const isMilestoneLocked = !owned && def.unlockMode === 'milestone';
 
-                  return (
-                    <div
-                      key={id}
-                      data-testid={`outfit-card-${id}`}
-                      className="p-3 flex flex-col gap-2"
-                      style={{
-                        backgroundColor: equipped ? 'rgba(224, 90, 51, 0.12)' : '#141c2b',
-                        border: equipped
-                          ? '1px solid rgba(224, 90, 51, 0.65)'
-                          : '1px solid rgba(255,255,255,0.09)',
-                      }}
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="flex items-start gap-3 min-w-0">
-                          {/* Color Swatch Block */}
-                          <div
-                            className="w-9 h-9 shrink-0 flex flex-col overflow-hidden mt-0.5"
-                            style={{ border: '1px solid rgba(255,255,255,0.18)' }}
-                            aria-hidden="true"
-                          >
-                            <div className="flex-1" style={{ backgroundColor: def.swatchPrimary }} />
-                            <div className="h-2.5" style={{ backgroundColor: def.swatchAccent }} />
-                          </div>
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-baseline gap-2">
-                              <span className="text-sm font-bold text-white">{def.name}</span>
-                              <span className="text-xs text-slate-400">{def.idealLabel}</span>
-                              <span className="text-slate-600 text-xs" aria-hidden="true">·</span>
-                              <span
-                                className="font-mono-num text-[11px] font-bold uppercase"
-                                style={{ color: meta.textColor }}
-                              >
-                                {meta.label}
-                              </span>
+                    return (
+                      <div
+                        key={id}
+                        data-testid={`outfit-card-${id}`}
+                        data-owned={owned ? '1' : '0'}
+                        data-unlock-mode={def.unlockMode}
+                        className="p-3 flex flex-col gap-2"
+                        style={{
+                          backgroundColor: equipped
+                            ? 'rgba(224, 90, 51, 0.12)'
+                            : !owned
+                              ? '#101723'
+                              : '#141c2b',
+                          border: equipped
+                            ? '1px solid rgba(224, 90, 51, 0.65)'
+                            : !owned
+                              ? '1px solid rgba(148, 163, 184, 0.14)'
+                              : '1px solid rgba(255,255,255,0.09)',
+                        }}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="flex items-start gap-3 min-w-0 flex-1">
+                            {/* Color Swatch Block */}
+                            <div
+                              className={`w-9 h-9 shrink-0 flex flex-col overflow-hidden mt-0.5 ${
+                                !owned ? 'opacity-70' : ''
+                              }`}
+                              style={{ border: '1px solid rgba(255,255,255,0.18)' }}
+                              aria-hidden="true"
+                            >
+                              <div className="flex-1" style={{ backgroundColor: def.swatchPrimary }} />
+                              <div className="h-2.5" style={{ backgroundColor: def.swatchAccent }} />
                             </div>
-                            <p className="text-xs text-slate-300 mt-0.5 leading-snug">
-                              {def.description}
-                            </p>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                <span className="text-sm font-bold text-white">{def.name}</span>
+                                <span className="text-xs text-slate-400">{def.idealLabel}</span>
+                                <span className="text-slate-600 text-xs" aria-hidden="true">·</span>
+                                <span
+                                  className="font-mono-num text-[11px] font-bold uppercase"
+                                  style={{ color: meta.textColor }}
+                                >
+                                  {meta.label}
+                                </span>
+                                {def.unlockMode !== 'starter' && (
+                                  <>
+                                    <span className="text-slate-600 text-xs" aria-hidden="true">·</span>
+                                    <span
+                                      className={`font-mono-num text-[11px] font-semibold ${
+                                        owned ? 'text-sky-300' : 'text-amber-300'
+                                      }`}
+                                    >
+                                      {owned ? `Unlocked (${def.unlockTitle})` : `Locked · ${def.unlockTitle}`}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-300 mt-0.5 leading-snug">
+                                {def.description}
+                              </p>
+                            </div>
                           </div>
+
+                          <button
+                            type="button"
+                            disabled={equipped || isMilestoneLocked || (!owned && !canAfford)}
+                            onClick={() => onSelectOrBuyOutfit(id)}
+                            data-testid={`outfit-action-${id}`}
+                            className={`px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                              equipped
+                                ? 'bg-[#e05a33] text-white cursor-default'
+                                : owned
+                                  ? 'bg-slate-800 hover:bg-slate-700 text-white cursor-pointer'
+                                  : isMilestoneLocked
+                                    ? 'bg-slate-800/70 text-slate-400 cursor-not-allowed'
+                                    : canAfford
+                                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
+                                      : 'bg-slate-800/60 text-slate-500 cursor-not-allowed'
+                            }`}
+                          >
+                            {equipped
+                              ? 'Equipped'
+                              : owned
+                                ? 'Equip'
+                                : isMilestoneLocked
+                                  ? `Locked (${prog.progress}/${prog.goal})`
+                                  : `Buy & Equip (${formatMoney(adjustedPrice)})`}
+                          </button>
                         </div>
 
-                        <button
-                          type="button"
-                          disabled={equipped || (!owned && !canAfford)}
-                          onClick={() => onSelectOrBuyOutfit(id)}
-                          data-testid={`outfit-action-${id}`}
-                          className={`px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                            equipped
-                              ? 'bg-[#e05a33] text-white cursor-default'
-                              : owned
-                                ? 'bg-slate-800 hover:bg-slate-700 text-white cursor-pointer'
-                                : canAfford
-                                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
-                                  : 'bg-slate-800/60 text-slate-500 cursor-not-allowed'
-                          }`}
-                        >
-                          {equipped
-                            ? 'Equipped'
-                            : owned
-                              ? 'Equip'
-                              : `Buy & Equip (${formatMoney(adjustedPrice)})`}
-                        </button>
-                      </div>
-
-                      {/* Explicit Buff / Debuff Modifiers for Current Weather */}
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono-num pt-1 border-t border-white/8">
-                        <span className="text-slate-400">{fx.statusTitle}:</span>
-                        {fx.effects.map((eff) => (
-                          <span
-                            key={eff.label}
-                            className={
-                              eff.kind === 'buff'
-                                ? 'text-emerald-300 font-semibold'
-                                : 'text-rose-300 font-semibold'
-                            }
+                        {/* Milestone Unlock Requirement & Progress Bar */}
+                        {isMilestoneLocked && (
+                          <div
+                            data-testid={`outfit-unlock-progress-${id}`}
+                            className="flex flex-col gap-1 pt-1 border-t border-white/8"
                           >
-                            {eff.deltaText}
-                          </span>
-                        ))}
+                            <div className="flex items-center justify-between gap-2 text-[11px] font-mono-num">
+                              <span className="text-amber-200">{def.unlockHint}</span>
+                              <span className="text-slate-300 shrink-0 tabular-nums">
+                                {prog.progress}/{prog.goal} {prog.unitLabel} ({prog.pct}%)
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full bg-slate-900 border border-white/10 overflow-hidden">
+                              <div
+                                className="h-full transition-all duration-200"
+                                style={{
+                                  width: `${prog.pct}%`,
+                                  backgroundColor: '#f59e0b',
+                                }}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Explicit Buff / Debuff Modifiers for Current Weather */}
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono-num pt-1 border-t border-white/8">
+                          <span className="text-slate-400">{fx.statusTitle}:</span>
+                          {fx.effects.map((eff) => (
+                            <span
+                              key={eff.label}
+                              className={
+                                eff.kind === 'buff'
+                                  ? 'text-emerald-300 font-semibold'
+                                  : 'text-rose-300 font-semibold'
+                              }
+                            >
+                              {eff.deltaText}
+                            </span>
+                          ))}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
               </div>
             </section>
           </div>

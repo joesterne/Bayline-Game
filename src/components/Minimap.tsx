@@ -5,6 +5,7 @@ import {
   projectWorldToMinimap,
   SF_POIS,
 } from '../game/minimap';
+import { SECURITY_LASER_GRIDS } from '../game/reconDrone';
 import { BAY_WATERLINE_X, NORTH_BAY_WATERLINE_Z, SF_BUILDINGS, SF_ROADS } from '../game/sfMap';
 import { HudSnapshot } from '../game/types';
 import { getHudWeatherTheme } from '../game/weather';
@@ -176,9 +177,23 @@ export const Minimap: React.FC<MinimapProps> = ({
         ctx.fill();
         ctx.stroke();
       } else if (a.kind === 'guard') {
-        ctx.fillStyle = a.alerted ? '#ef4444' : '#f59e0b';
+        const thermalOn = hud.droneMode.active && hud.droneMode.thermalMode;
+        if (a.spotted || thermalOn) {
+          ctx.strokeStyle = thermalOn ? '#fb923c' : '#22d3ee';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(ax, az, 5.1, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = a.alerted
+          ? '#ef4444'
+          : thermalOn
+            ? '#fb923c'
+            : a.spotted
+              ? '#22d3ee'
+              : '#f59e0b';
         ctx.beginPath();
-        ctx.arc(ax, az, a.alerted ? 3.5 : 2.5, 0, Math.PI * 2);
+        ctx.arc(ax, az, a.alerted ? 3.5 : a.spotted || thermalOn ? 3.1 : 2.5, 0, Math.PI * 2);
         ctx.fill();
       } else {
         ctx.fillStyle = a.color;
@@ -186,6 +201,51 @@ export const Minimap: React.FC<MinimapProps> = ({
         ctx.arc(ax, az, 2.2, 0, Math.PI * 2);
         ctx.fill();
       }
+    }
+
+    // Security Laser Grids on Minimap during Drone Thermal Imaging mode
+    if (hud.droneMode.active && hud.droneMode.thermalMode) {
+      for (let i = 0; i < SECURITY_LASER_GRIDS.length; i++) {
+        const lg = SECURITY_LASER_GRIDS[i];
+        const [lx, lz] = toLocal(lg.x, lg.z);
+        const halfSpan = Math.max(4, lg.width * 0.45 * scale);
+        ctx.save();
+        ctx.translate(lx, lz);
+        ctx.rotate(lg.yaw);
+        ctx.strokeStyle = '#ff2a6d';
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.moveTo(-halfSpan, -1.5);
+        ctx.lineTo(halfSpan, -1.5);
+        ctx.moveTo(-halfSpan, 1.5);
+        ctx.lineTo(halfSpan, 1.5);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Active Recon Drone position & scan perimeter circle
+    if (hud.droneMode.active) {
+      const [dx, dz] = toLocal(hud.droneMode.droneX, hud.droneMode.droneZ);
+      ctx.strokeStyle = hud.droneMode.thermalMode
+        ? 'rgba(251, 146, 60, 0.65)'
+        : 'rgba(34, 211, 238, 0.52)';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.arc(dx, dz, hud.droneMode.scanRadiusMeters * scale, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = hud.droneMode.thermalMode ? '#fb923c' : '#22d3ee';
+      ctx.strokeStyle = '#080c14';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(dx, dz - 4.5);
+      ctx.lineTo(dx + 4.5, dz);
+      ctx.lineTo(dx, dz + 4.5);
+      ctx.lineTo(dx - 4.5, dz);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
     }
 
     ctx.restore();

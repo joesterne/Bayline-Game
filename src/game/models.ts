@@ -22,10 +22,30 @@ export interface ArticulatedHumanRig {
   weaponMount: THREE.Group;
   weaponMeshes: Record<WeaponId, THREE.Object3D>;
   telegraphRing?: THREE.Mesh;
+  spottedRing?: THREE.Mesh;
+  thermalGroup?: THREE.Group;
+  thermalMat?: THREE.MeshBasicMaterial;
   hitFlashMaterials: THREE.MeshStandardMaterial[];
   appearanceMaterials: HumanAppearanceMaterials;
   headgearMeshes?: Record<HeadgearId, THREE.Object3D>;
   coatHem?: THREE.Mesh;
+}
+
+export interface ReconDroneRig {
+  root: THREE.Group;
+  bodyGroup: THREE.Group;
+  rotors: THREE.Mesh[];
+  scanRing: THREE.Mesh;
+  scanMat: THREE.MeshBasicMaterial;
+  beaconMat: THREE.MeshStandardMaterial;
+}
+
+export interface SecurityLaserGridRig {
+  root: THREE.Group;
+  beams: THREE.Mesh[];
+  beamMat: THREE.MeshBasicMaterial;
+  pylonMats: THREE.MeshBasicMaterial[];
+  pylons: THREE.Mesh[];
 }
 
 export interface VehicleRig {
@@ -327,8 +347,11 @@ export function createHumanRig(
   const leftLeg = makeLeg(-1);
   const rightLeg = makeLeg(1);
 
-  // Enemy attack telegraph ring on ground
+  // Enemy attack telegraph ring on ground & drone recon spotted overhead halo + thermal X-ray silhouette
   let telegraphRing: THREE.Mesh | undefined;
+  let spottedRing: THREE.Mesh | undefined;
+  let thermalGroup: THREE.Group | undefined;
+  let thermalMat: THREE.MeshBasicMaterial | undefined;
   if (options.archetype) {
     const ringGeo = new THREE.RingGeometry(0.65, 0.92, 24);
     const ringMat = new THREE.MeshBasicMaterial({
@@ -343,6 +366,59 @@ export function createHumanRig(
     telegraphRing.position.y = 0.04;
     telegraphRing.visible = false;
     root.add(telegraphRing);
+
+    const spottedGeo = new THREE.RingGeometry(0.28, 0.42, 4);
+    const spottedMat = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    spottedRing = new THREE.Mesh(spottedGeo, spottedMat);
+    spottedRing.rotation.x = -Math.PI / 2;
+    spottedRing.position.y = 2.45 * scale;
+    spottedRing.visible = false;
+    root.add(spottedRing);
+
+    // Thermal FLIR X-ray silhouette (visible through building walls when drone thermal imaging is active)
+    thermalGroup = new THREE.Group();
+    thermalGroup.visible = false;
+    thermalMat = new THREE.MeshBasicMaterial({
+      color: 0xff7b1c,
+      transparent: true,
+      opacity: 0.92,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const coreHotMat = new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.96,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    const tTorso = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.62, 0.34), thermalMat);
+    tTorso.position.set(0, 1.18, 0);
+    const tCore = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.34, 0.36), coreHotMat);
+    tCore.position.set(0, 1.22, 0);
+    const tHead = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.34, 0.32), coreHotMat);
+    tHead.position.set(0, 1.62, 0);
+    const tLegL = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.78, 0.22), thermalMat);
+    tLegL.position.set(-0.14, 0.44, 0);
+    const tLegR = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.78, 0.22), thermalMat);
+    tLegR.position.set(0.14, 0.44, 0);
+    const tArmL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.56, 0.18), thermalMat);
+    tArmL.position.set(-0.36, 1.14, 0);
+    const tArmR = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.56, 0.18), thermalMat);
+    tArmR.position.set(0.36, 1.14, 0);
+
+    [tTorso, tCore, tHead, tLegL, tLegR, tArmL, tArmR].forEach((m, idx) => {
+      m.renderOrder = idx === 1 || idx === 2 ? 20 : 19;
+      thermalGroup!.add(m);
+    });
+    bodyGroup.add(thermalGroup);
   }
 
   return {
@@ -355,6 +431,9 @@ export function createHumanRig(
     weaponMount,
     weaponMeshes,
     telegraphRing,
+    spottedRing,
+    thermalGroup,
+    thermalMat,
     hitFlashMaterials,
     appearanceMaterials: {
       jacketMat,
@@ -1081,3 +1160,193 @@ export function createSanFranciscoBuilding(
 
   return group;
 }
+
+/**
+ * Builds a composite multi-part SkyPulse Recon Quadcopter mesh (fuselage, glossy canopy,
+ * gimbal camera dome, 4 angled arms, 4 motor pods, 4 rotor discs, status strobe, and scan ring).
+ */
+export function createReconDroneRig(): ReconDroneRig {
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  root.add(bodyGroup);
+
+  const hullMat = new THREE.MeshStandardMaterial({
+    color: 0x18212f,
+    roughness: 0.72,
+    metalness: 0.25,
+  });
+  const canopyMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    roughness: 0.14,
+    metalness: 0.75,
+  });
+  const armMat = new THREE.MeshStandardMaterial({
+    color: 0x475569,
+    roughness: 0.36,
+    metalness: 0.72,
+  });
+  const beaconMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 1.6,
+    roughness: 0.2,
+  });
+  const rotorMat = new THREE.MeshBasicMaterial({
+    color: 0xbae6fd,
+    transparent: true,
+    opacity: 0.45,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+
+  // Primary hull + glossy aerodynamic upper shell
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.18, 0.72), hullMat);
+  bodyGroup.add(hull);
+
+  const canopy = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.11, 0.48), canopyMat);
+  canopy.position.set(0, 0.12, -0.02);
+  bodyGroup.add(canopy);
+
+  // Under-slung gimbal optical pod & glowing lens
+  const gimbal = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 10), armMat);
+  gimbal.position.set(0, -0.14, -0.16);
+  bodyGroup.add(gimbal);
+
+  const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.06, 12), beaconMat);
+  lens.rotation.x = Math.PI / 2;
+  lens.position.set(0, -0.16, -0.27);
+  bodyGroup.add(lens);
+
+  // Top telemetry beacon
+  const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 0.08, 10), beaconMat);
+  beacon.position.set(0, 0.2, 0.16);
+  bodyGroup.add(beacon);
+
+  // 4 quadcopter arms, motor pods, and rotor discs
+  const rotors: THREE.Mesh[] = [];
+  const armOffsets: [number, number][] = [
+    [-0.42, -0.42],
+    [0.42, -0.42],
+    [-0.42, 0.42],
+    [0.42, 0.42],
+  ];
+  const armGeo = new THREE.BoxGeometry(0.1, 0.06, 0.64);
+  const podGeo = new THREE.CylinderGeometry(0.075, 0.085, 0.12, 10);
+  const rotorGeo = new THREE.RingGeometry(0.06, 0.34, 16);
+
+  armOffsets.forEach(([ax, az]) => {
+    const arm = new THREE.Mesh(armGeo, armMat);
+    arm.position.set(ax * 0.52, 0.02, az * 0.52);
+    arm.rotation.y = Math.atan2(ax, az);
+    bodyGroup.add(arm);
+
+    const pod = new THREE.Mesh(podGeo, hullMat);
+    pod.position.set(ax, 0.06, az);
+    bodyGroup.add(pod);
+
+    const rotor = new THREE.Mesh(rotorGeo, rotorMat);
+    rotor.rotation.x = -Math.PI / 2;
+    rotor.position.set(ax, 0.14, az);
+    bodyGroup.add(rotor);
+    rotors.push(rotor);
+  });
+
+  // Downward radar scan pulse ring below the drone
+  const scanMat = new THREE.MeshBasicMaterial({
+    color: 0x22d3ee,
+    transparent: true,
+    opacity: 0.24,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const scanRing = new THREE.Mesh(new THREE.RingGeometry(1.1, 1.38, 28), scanMat);
+  scanRing.rotation.x = -Math.PI / 2;
+  scanRing.position.y = -0.35;
+  root.add(scanRing);
+
+  return {
+    root,
+    bodyGroup,
+    rotors,
+    scanRing,
+    scanMat,
+    beaconMat,
+  };
+}
+
+/**
+ * Builds a multi-beam corporate security laser grid barrier with twin emitter pylons,
+ * horizontal tripwire beams, and diagonal X-cross beams. Supports dynamic Thermal X-Ray
+ * depthTest toggling so occluded interior grids shine crisply through skyscraper walls.
+ */
+export function createSecurityLaserGridRig(options: {
+  width: number;
+  height: number;
+  beamCount: number;
+}): SecurityLaserGridRig {
+  const root = new THREE.Group();
+  const { width, height, beamCount } = options;
+
+  const postMat = new THREE.MeshBasicMaterial({
+    color: 0x991b1b,
+    transparent: true,
+    opacity: 0.85,
+    depthTest: true,
+    depthWrite: true,
+  });
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0xff2a6d,
+    transparent: true,
+    opacity: 0.62,
+    depthTest: true,
+    depthWrite: false,
+  });
+
+  const beams: THREE.Mesh[] = [];
+  const pylons: THREE.Mesh[] = [];
+  const pylonGeo = new THREE.BoxGeometry(0.28, height, 0.28);
+
+  const leftPylon = new THREE.Mesh(pylonGeo, postMat);
+  leftPylon.position.set(-width * 0.5, height * 0.5, 0);
+  const rightPylon = new THREE.Mesh(pylonGeo, postMat);
+  rightPylon.position.set(width * 0.5, height * 0.5, 0);
+  root.add(leftPylon, rightPylon);
+  pylons.push(leftPylon, rightPylon);
+
+  const beamGeo = new THREE.CylinderGeometry(0.055, 0.055, width, 6);
+  beamGeo.rotateZ(Math.PI / 2);
+
+  const count = Math.max(2, beamCount);
+  for (let i = 0; i < count; i++) {
+    const t = count === 1 ? 0.5 : i / (count - 1);
+    const y = 0.55 + t * Math.max(0.8, height - 0.9);
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    beam.position.set(0, y, 0);
+    root.add(beam);
+    beams.push(beam);
+  }
+
+  // Diagonal criss-cross tripwire beams for unmistakable security laser grid silhouette
+  const diagLen = Math.hypot(width, Math.max(1.0, height - 1.0));
+  const diagGeo = new THREE.CylinderGeometry(0.045, 0.045, diagLen, 6);
+  diagGeo.rotateZ(Math.PI / 2);
+  const diagAngle = Math.atan2(Math.max(1.0, height - 1.0), width);
+
+  const diagA = new THREE.Mesh(diagGeo, beamMat);
+  diagA.position.set(0, height * 0.5, 0);
+  diagA.rotation.z = diagAngle;
+  const diagB = new THREE.Mesh(diagGeo, beamMat);
+  diagB.position.set(0, height * 0.5, 0);
+  diagB.rotation.z = -diagAngle;
+  root.add(diagA, diagB);
+  beams.push(diagA, diagB);
+
+  return {
+    root,
+    beams,
+    beamMat,
+    pylonMats: [postMat],
+    pylons,
+  };
+}
+

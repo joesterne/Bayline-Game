@@ -1226,6 +1226,82 @@ class GameAudioEngine {
     osc.start(t);
     osc.stop(t + 0.08);
   }
+
+  public playDroneDeploy(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    [320, 480, 760].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t + idx * 0.045);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.16, t + idx * 0.045 + 0.08);
+      gain.gain.setValueAtTime(0.001, t + idx * 0.045);
+      gain.gain.linearRampToValueAtTime(0.075, t + idx * 0.045 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + idx * 0.045 + 0.14);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t + idx * 0.045);
+      osc.stop(t + idx * 0.045 + 0.15);
+    });
+  }
+
+  public playDronePulseScan(spottedCount = 0): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(spottedCount > 0 ? 1040 : 780, t);
+    osc.frequency.exponentialRampToValueAtTime(spottedCount > 0 ? 1680 : 520, t + 0.19);
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(0.085, t + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.24);
+  }
+
+  public playDroneRecall(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    [680, 420].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t + idx * 0.055);
+      gain.gain.setValueAtTime(0.06, t + idx * 0.055);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + idx * 0.055 + 0.11);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t + idx * 0.055);
+      osc.stop(t + idx * 0.055 + 0.12);
+    });
+  }
+
+  public playThermalToggle(enabled: boolean): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const freqs = enabled ? [520, 980, 1460] : [1180, 640];
+    freqs.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = enabled ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, t + idx * 0.038);
+      gain.gain.setValueAtTime(0.001, t + idx * 0.038);
+      gain.gain.linearRampToValueAtTime(0.068, t + idx * 0.038 + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + idx * 0.038 + 0.095);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t + idx * 0.038);
+      osc.stop(t + idx * 0.038 + 0.105);
+    });
+  }
 }
 
 export const gameAudio = new GameAudioEngine();

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { CAREER_TIERS, formatMoney, TECH_COMPANIES } from '../game/economy';
+import { getCampusReconBriefing } from '../game/reconDrone';
 import { CompanyId, EconomyState } from '../game/types';
 
 interface CampusModalProps {
@@ -56,6 +57,7 @@ export const CampusModal: React.FC<CampusModalProps> = ({
   const company = TECH_COMPANIES[companyId];
   const tier = CAREER_TIERS[economy.career.tierIndex];
   const basePay = Math.round(company.baseSalary * tier.payMultiplier);
+  const reconBriefing = useMemo(() => getCampusReconBriefing(economy, companyId), [economy, companyId]);
 
   const [mode, setMode] = useState<'work' | 'espionage'>('work');
 
@@ -165,6 +167,44 @@ export const CampusModal: React.FC<CampusModalProps> = ({
           >
             Infiltrate & Steal Trade Secrets
           </button>
+        </div>
+
+        {/* Drone Recon Perimeter Briefing Banner */}
+        <div
+          data-testid="campus-recon-briefing"
+          data-scouted={reconBriefing.scouted ? '1' : '0'}
+          className="px-6 py-3 flex flex-col gap-1.5 border-b border-white/10"
+          style={{
+            backgroundColor: reconBriefing.scouted ? 'rgba(8, 51, 68, 0.45)' : 'rgba(15, 23, 42, 0.65)',
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+              Drone Recon Intel
+            </span>
+            <span
+              className={`font-mono-num text-[11px] font-bold px-2 py-0.5 ${
+                reconBriefing.scouted
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
+                  : 'bg-slate-800 text-slate-400 border border-white/10'
+              }`}
+            >
+              {reconBriefing.bonusLabel}
+            </span>
+          </div>
+          <p className="text-xs text-slate-300 leading-snug">{reconBriefing.summaryLine}</p>
+          {reconBriefing.spottedGuards.length > 0 && (
+            <div className="flex flex-wrap gap-2 pt-0.5">
+              {reconBriefing.spottedGuards.map((sg) => (
+                <span
+                  key={sg.id}
+                  className="px-2 py-0.5 font-mono-num text-[11px] text-cyan-200 bg-cyan-950/70 border border-cyan-400/30"
+                >
+                  {sg.label} · HP {sg.hp}/{sg.maxHp} · {sg.alerted ? 'ALERTED' : 'PATROL'}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Body */}

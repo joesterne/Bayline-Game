@@ -30,6 +30,7 @@ import {
   prependNewsArticle,
 } from './news';
 import { createInitialAppearance, STARTER_OWNED_OUTFITS } from './wardrobe';
+import { createInitialReconState, getReconHeistHeatMultiplier } from './reconDrone';
 
 export const CAREER_TIERS = [
   { title: 'Junior Software Engineer', payMultiplier: 1.0, xpRequired: 0 },
@@ -457,6 +458,7 @@ export function createInitialEconomyState(): EconomyState {
     appearance: createInitialAppearance(),
     ownedOutfits: [...STARTER_OWNED_OUTFITS],
     npcReputations: {},
+    recon: createInitialReconState(),
     notifications: [],
   };
 }
@@ -813,12 +815,26 @@ export function stealCorporateSecret(
     stolenAt: Date.now(),
   };
 
-  const wantedRes = applyWantedCrime(
+  const baseWantedRes = applyWantedCrime(
     state.wantedHeat,
     state.wantedLevel,
     'steal_secret',
     company.securityLevel,
   );
+  const heatMultiplier = getReconHeistHeatMultiplier(state, companyId);
+  const heatAdded = Math.max(0, baseWantedRes.wantedHeat - state.wantedHeat);
+  const discountedHeat =
+    heatMultiplier < 1
+      ? Math.min(100, Math.round((state.wantedHeat + heatAdded * heatMultiplier) * 10) / 10)
+      : baseWantedRes.wantedHeat;
+  const wantedRes =
+    heatMultiplier < 1
+      ? {
+          ...baseWantedRes,
+          wantedHeat: discountedHeat,
+          wantedLevel: Math.max(state.wantedLevel, Math.min(5, Math.ceil(discountedHeat / 20))),
+        }
+      : baseWantedRes;
 
   const article = createEspionageNewsArticle(
     'steal',
@@ -842,9 +858,10 @@ export function stealCorporateSecret(
   };
 
   next = awardCareerXp(next, 20 + company.securityLevel * 5).state;
+  const reconNote = heatMultiplier < 1 ? ' (Recon -35% Heat)' : '';
   next = pushToast(
     next,
-    `Exfiltrated "${secret.title}" — Wanted ★${wantedRes.wantedLevel} (${wantedRes.tier.label})!`,
+    `Exfiltrated "${secret.title}"${reconNote} — Wanted ★${wantedRes.wantedLevel} (${wantedRes.tier.label})!`,
     'secret',
   );
   next = recordMissionAction(next, { type: 'steal_secret', companyId });

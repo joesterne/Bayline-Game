@@ -30,7 +30,14 @@ export type OutfitId =
   | 'solar_lightwear'
   | 'fog_thermal'
   | 'storm_shell'
-  | 'stealth_trench';
+  | 'stealth_trench'
+  | 'aether_exec'
+  | 'drone_operator'
+  | 'ghost_runner'
+  | 'pacheights_blazer'
+  | 'sfpd_tactical';
+
+export type OutfitUnlockMode = 'starter' | 'purchase' | 'milestone';
 
 export type SkinToneId = 'light' | 'warm' | 'olive' | 'deep';
 
@@ -76,6 +83,9 @@ export interface OutfitDef {
   idealLabel: string;
   description: string;
   price: number;
+  unlockMode: OutfitUnlockMode;
+  unlockTitle: string;
+  unlockHint: string;
   jacketHex: number;
   pantsHex: number;
   accentHex: number;
@@ -83,6 +93,16 @@ export interface OutfitDef {
   swatchSecondary: string;
   swatchAccent: string;
   hasCoatHem: boolean;
+}
+
+export interface OutfitUnlockProgress {
+  outfitId: OutfitId;
+  owned: boolean;
+  unlockedByMilestone: boolean;
+  progress: number;
+  goal: number;
+  unitLabel: string;
+  pct: number;
 }
 
 export type MissionKind =
@@ -297,7 +317,40 @@ export interface EconomyState {
   appearance: PlayerAppearance;
   ownedOutfits: OutfitId[];
   npcReputations: Record<string, NpcReputationRecord>;
+  recon: ReconState;
   notifications: ToastMessage[];
+}
+
+export interface SpottedGuardInfo {
+  id: string;
+  companyId: CompanyId;
+  archetype: GuardArchetype;
+  label: string;
+  x: number;
+  z: number;
+  hp: number;
+  maxHp: number;
+  alerted: boolean;
+  spottedAtDay: number;
+  spottedAtMinutes: number;
+}
+
+export interface CampusReconSummary {
+  companyId: CompanyId;
+  scouted: boolean;
+  guardIds: string[];
+  lastScoutedDay: number;
+  lastScoutedMinutes: number;
+}
+
+export interface ReconState {
+  owned: boolean;
+  upgradedOptics: boolean;
+  battery: number; // 0..100
+  batteryPacks: number;
+  spottedGuards: Record<string, SpottedGuardInfo>;
+  scoutedCampuses: Partial<Record<CompanyId, CampusReconSummary>>;
+  totalScans: number;
 }
 
 export interface ToastMessage {
@@ -373,6 +426,7 @@ export interface MinimapActor {
   kind: 'guard' | 'police' | 'car' | 'campus' | 'property' | 'mission';
   color: string;
   alerted?: boolean;
+  spotted?: boolean;
 }
 
 export type HitMarkerKind = 'hit' | 'knockdown' | 'kill';
@@ -427,6 +481,51 @@ export interface PhotoModeSettings {
   hideHud: boolean;
 }
 
+export interface DroneGuardMarker {
+  id: string;
+  companyId: CompanyId;
+  archetype: GuardArchetype;
+  label: string;
+  screenX: number; // 0..100 %
+  screenY: number; // 0..100 %
+  hpPct: number; // 0..100
+  distanceMeters: number;
+  alerted: boolean;
+  spotted: boolean;
+  occluded?: boolean;
+  hidden?: boolean;
+}
+
+export interface DroneLaserGridMarker {
+  id: string;
+  companyId: CompanyId;
+  label: string;
+  beamCount: number;
+  screenX: number; // 0..100 %
+  screenY: number; // 0..100 %
+  distanceMeters: number;
+  occluded: boolean;
+}
+
+export interface DroneModeHudState {
+  active: boolean;
+  thermalMode: boolean;
+  battery: number; // 0..100
+  batteryPacks: number;
+  upgradedOptics: boolean;
+  altitudeMeters: number;
+  scanRadiusMeters: number;
+  distanceFromPlayerMeters: number;
+  maxRangeMeters: number;
+  droneX: number;
+  droneZ: number;
+  pulseActive: boolean;
+  laserGridsDetected: number;
+  nearestCampusId: CompanyId | null;
+  nearestCampusName: string | null;
+  nearestCampusDistance: number | null;
+}
+
 export interface HudSnapshot {
   playerX: number;
   playerZ: number;
@@ -445,7 +544,11 @@ export interface HudSnapshot {
   hitMarker: HitMarkerState | null;
   damageNumbers: FloatingDamageNumber[];
   photoMode: PhotoModeSettings;
+  droneMode: DroneModeHudState;
+  droneGuardMarkers: DroneGuardMarker[];
+  droneLaserMarkers: DroneLaserGridMarker[];
   minimapActors: MinimapActor[];
   nearbyNpcs: NpcChatTarget[];
 }
+
 
