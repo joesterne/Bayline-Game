@@ -158,7 +158,7 @@ export const DEFAULT_DRONE_MODE_HUD: DroneModeHudState = {
   altitudeMeters: 16,
   scanRadiusMeters: 28,
   distanceFromPlayerMeters: 0,
-  maxRangeMeters: 145,
+  maxRangeMeters: 165,
   droneX: 0,
   droneZ: 0,
   pulseActive: false,
@@ -204,22 +204,22 @@ export function getReconDroneSpecs(recon: ReconState): ReconDroneSpecs {
       scanRadius: 44,
       pulseScanRadius: 62,
       batteryDrainPerSec: 1.35,
-      flightSpeed: 32,
+      flightSpeed: 34,
       verticalSpeed: 18,
-      maxRange: 175,
+      maxRange: 215,
       minAltitude: 4,
-      maxAltitude: 52,
+      maxAltitude: 54,
     };
   }
   return {
     scanRadius: 28,
     pulseScanRadius: 42,
     batteryDrainPerSec: 2.0,
-    flightSpeed: 26,
+    flightSpeed: 28,
     verticalSpeed: 15,
-    maxRange: 145,
+    maxRange: 165,
     minAltitude: 5,
-    maxAltitude: 42,
+    maxAltitude: 44,
   };
 }
 

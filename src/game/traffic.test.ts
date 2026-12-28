@@ -40,8 +40,8 @@ test('getMainRoadLanes generates two right-hand directional lanes per SF main ro
   assert.equal(missionEast.laneCoord, 10 + TRAFFIC_CONFIG.LANE_OFFSET);
   assert.equal(missionWest.laneCoord, 10 - TRAFFIC_CONFIG.LANE_OFFSET);
 
-  // 4 N-S avenues x 5 E-W streets = 20 intersections
-  assert.equal(getRoadIntersections().length, 20);
+  // 7 N-S avenues x 9 E-W streets = 63 intersections across the expanded city
+  assert.equal(getRoadIntersections().length, 63);
 });
 
 test('createInitialTrafficFleet spawns target density on main roads with varied SF archetypes and safe clearance', () => {

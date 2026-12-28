@@ -6,7 +6,15 @@ import {
   SF_POIS,
 } from '../game/minimap';
 import { SECURITY_LASER_GRIDS } from '../game/reconDrone';
-import { BAY_WATERLINE_X, NORTH_BAY_WATERLINE_Z, SF_BUILDINGS, SF_ROADS } from '../game/sfMap';
+import {
+  BAY_WATERLINE_X,
+  CITY_MAX_Z,
+  CITY_MIN_X,
+  GOLDEN_GATE_PARK_BOUNDS,
+  NORTH_BAY_WATERLINE_Z,
+  SF_BUILDINGS,
+  SF_ROADS,
+} from '../game/sfMap';
 import { HudSnapshot } from '../game/types';
 import { getHudWeatherTheme } from '../game/weather';
 
@@ -76,24 +84,37 @@ export const Minimap: React.FC<MinimapProps> = ({
     ];
 
     // Peninsula landmass + subtle shoreline highlight
-    const [landX, landZ] = toLocal(-96, NORTH_BAY_WATERLINE_Z);
-    const landW = (BAY_WATERLINE_X + 96) * scale;
-    const landH = (96 - NORTH_BAY_WATERLINE_Z) * scale;
+    const [landX, landZ] = toLocal(CITY_MIN_X, NORTH_BAY_WATERLINE_Z);
+    const landW = (BAY_WATERLINE_X - CITY_MIN_X) * scale;
+    const landH = (CITY_MAX_Z - NORTH_BAY_WATERLINE_Z) * scale;
     ctx.fillStyle = '#18202b';
     ctx.fillRect(landX, landZ, landW, landH);
     ctx.strokeStyle = 'rgba(125, 185, 226, 0.35)';
     ctx.lineWidth = 1.5;
     ctx.strokeRect(landX, landZ, landW, landH);
 
-    // Subtle elevation contour tint over Nob Hill / Pacific Heights ridge
-    const [hillX, hillZ] = toLocal(-62, -32);
-    const hillGrad = ctx.createRadialGradient(hillX, hillZ, 4, hillX, hillZ, 52 * scale);
-    hillGrad.addColorStop(0, 'rgba(148, 163, 184, 0.14)');
-    hillGrad.addColorStop(1, 'rgba(148, 163, 184, 0)');
-    ctx.fillStyle = hillGrad;
-    ctx.beginPath();
-    ctx.arc(hillX, hillZ, 52 * scale, 0, Math.PI * 2);
-    ctx.fill();
+    // Golden Gate Park emerald meadow tint
+    const [parkX, parkZ] = toLocal(GOLDEN_GATE_PARK_BOUNDS.minX, GOLDEN_GATE_PARK_BOUNDS.minZ);
+    const parkW = (GOLDEN_GATE_PARK_BOUNDS.maxX - GOLDEN_GATE_PARK_BOUNDS.minX) * scale;
+    const parkH = (GOLDEN_GATE_PARK_BOUNDS.maxZ - GOLDEN_GATE_PARK_BOUNDS.minZ) * scale;
+    ctx.fillStyle = 'rgba(34, 197, 94, 0.14)';
+    ctx.fillRect(parkX, parkZ, parkW, parkH);
+
+    // Subtle elevation contour tints over Nob Hill, Presidio & Twin Peaks ridges
+    const hills: Array<[number, number, number]> = [
+      [-56, -40, 48],
+      [-132, 52, 54],
+    ];
+    for (const [hx, hz, hr] of hills) {
+      const [hillX, hillZ] = toLocal(hx, hz);
+      const hillGrad = ctx.createRadialGradient(hillX, hillZ, 4, hillX, hillZ, hr * scale);
+      hillGrad.addColorStop(0, 'rgba(148, 163, 184, 0.14)');
+      hillGrad.addColorStop(1, 'rgba(148, 163, 184, 0)');
+      ctx.fillStyle = hillGrad;
+      ctx.beginPath();
+      ctx.arc(hillX, hillZ, hr * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Main San Francisco Streets
     ctx.lineCap = 'square';

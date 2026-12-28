@@ -6,7 +6,15 @@ import {
   FastTravelKind,
   FastTravelNode,
 } from '../game/fastTravel';
-import { SF_BUILDINGS, SF_ROADS } from '../game/sfMap';
+import {
+  BAY_WATERLINE_X,
+  CITY_MAX_Z,
+  CITY_MIN_X,
+  GOLDEN_GATE_PARK_BOUNDS,
+  NORTH_BAY_WATERLINE_Z,
+  SF_BUILDINGS,
+  SF_ROADS,
+} from '../game/sfMap';
 import { EconomyState } from '../game/types';
 
 interface FastTravelTabProps {
@@ -18,10 +26,10 @@ interface FastTravelTabProps {
   onOpenRealty: () => void;
 }
 
-const MAP_MIN_X = -88;
-const MAP_MIN_Z = -88;
-const MAP_WIDTH = 168;
-const MAP_HEIGHT = 186;
+const MAP_MIN_X = CITY_MIN_X - 10;
+const MAP_MIN_Z = NORTH_BAY_WATERLINE_Z - 14;
+const MAP_WIDTH = BAY_WATERLINE_X + 16 - MAP_MIN_X;
+const MAP_HEIGHT = CITY_MAX_Z + 14 - MAP_MIN_Z;
 
 function toMapPercent(x: number, z: number): { leftPct: number; topPct: number } {
   return {
@@ -108,18 +116,38 @@ export const FastTravelTab: React.FC<FastTravelTabProps> = ({
 
             {/* SF Peninsula Landmass */}
             <path
-              d="M -88 -82 L 66 -82 L 68 96 L -88 96 Z"
+              d={`M ${CITY_MIN_X} ${NORTH_BAY_WATERLINE_Z} L ${BAY_WATERLINE_X} ${NORTH_BAY_WATERLINE_Z} L ${BAY_WATERLINE_X} ${CITY_MAX_Z} L ${CITY_MIN_X} ${CITY_MAX_Z} Z`}
               fill="#111c2d"
               stroke="rgba(56, 189, 248, 0.25)"
-              strokeWidth="0.9"
+              strokeWidth="1.2"
+            />
+
+            {/* Golden Gate Park Meadow Overlay */}
+            <rect
+              x={GOLDEN_GATE_PARK_BOUNDS.minX}
+              y={GOLDEN_GATE_PARK_BOUNDS.minZ}
+              width={GOLDEN_GATE_PARK_BOUNDS.maxX - GOLDEN_GATE_PARK_BOUNDS.minX}
+              height={GOLDEN_GATE_PARK_BOUNDS.maxZ - GOLDEN_GATE_PARK_BOUNDS.minZ}
+              fill="rgba(34, 197, 94, 0.14)"
+              stroke="rgba(74, 222, 128, 0.24)"
+              strokeWidth="0.7"
             />
 
             {/* Golden Gate Bridge Span hint across North Bay */}
-            <line x1="-76" y1="-85.5" x2="-22" y2="-85.5" stroke="#e05a33" strokeWidth="1.2" opacity="0.85" />
+            <line
+              x1="-108"
+              y1={NORTH_BAY_WATERLINE_Z - 6}
+              x2="-20"
+              y2={NORTH_BAY_WATERLINE_Z - 6}
+              stroke="#e05a33"
+              strokeWidth="1.8"
+              opacity="0.88"
+            />
 
-            {/* Subtle Hill Contours (Pacific Heights & Nob Hill) */}
-            <ellipse cx="-52" cy="-34" rx="28" ry="30" fill="rgba(148, 163, 184, 0.04)" />
-            <ellipse cx="-56" cy="-42" rx="16" ry="18" fill="rgba(148, 163, 184, 0.05)" />
+            {/* Subtle Hill Contours (Pacific Heights, Nob Hill & Twin Peaks) */}
+            <ellipse cx="-56" cy="-40" rx="34" ry="34" fill="rgba(148, 163, 184, 0.05)" />
+            <ellipse cx="-132" cy="52" rx="38" ry="38" fill="rgba(148, 163, 184, 0.07)" />
+            <ellipse cx="-132" cy="52" rx="20" ry="20" fill="rgba(148, 163, 184, 0.06)" />
 
             {/* SF Street Grid */}
             {SF_ROADS.map((road) => (
@@ -139,8 +167,8 @@ export const FastTravelTab: React.FC<FastTravelTabProps> = ({
                   x2={road.x2}
                   y2={road.z2}
                   stroke="#334866"
-                  strokeWidth="0.45"
-                  strokeDasharray="2.5 2.5"
+                  strokeWidth="0.55"
+                  strokeDasharray="3 3"
                 />
               </g>
             ))}
@@ -172,14 +200,20 @@ export const FastTravelTab: React.FC<FastTravelTabProps> = ({
             })}
 
             {/* District Watermark Labels */}
-            <g fill="rgba(203, 213, 225, 0.34)" fontSize="4.6" fontWeight="700" textAnchor="middle">
-              <text x="-54" y="-71">PACIFIC HEIGHTS</text>
-              <text x="18" y="-71">MARINA</text>
-              <text x="-54" y="-22">NOB HILL</text>
-              <text x="14" y="-30">FINANCIAL DIST.</text>
-              <text x="58" y="-22">EMBARCADERO</text>
-              <text x="-52" y="34">MISSION</text>
+            <g fill="rgba(203, 213, 225, 0.36)" fontSize="6.4" fontWeight="700" textAnchor="middle">
+              <text x="-126" y="-88">PRESIDIO</text>
+              <text x="-54" y="-70">PACIFIC HEIGHTS</text>
+              <text x="18" y="-86">MARINA</text>
+              <text x="-126" y="-14">GOLDEN GATE PARK</text>
+              <text x="-54" y="-16">NOB HILL</text>
+              <text x="12" y="-30">FINANCIAL DIST.</text>
+              <text x="58" y="-20">EMBARCADERO</text>
+              <text x="-128" y="48">TWIN PEAKS</text>
+              <text x="-54" y="48">MISSION</text>
               <text x="18" y="54">SOMA TECH</text>
+              <text x="-144" y="138">OUTER SUNSET</text>
+              <text x="-54" y="140">DOGPATCH</text>
+              <text x="18" y="140">MISSION BAY</text>
             </g>
 
             {/* Active Route Vector from Player to Selected Destination */}

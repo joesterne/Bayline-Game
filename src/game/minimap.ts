@@ -41,7 +41,28 @@ const SHORT_LABELS: Record<string, string> = {
   b_prop_marina: 'Marina Home',
   b_prop_pacheights: 'Pac Heights',
   b_victorian_1: 'Painted Ladies',
+  b_coit_tower: 'Coit Tower',
+  b_presidio_palace: 'Palace Arts',
+  b_ggp_conservatory: 'Conservatory',
+  b_sutro_spire: 'Sutro Spire',
+  b_city_hall: 'Civic Hall',
+  b_mission_bay_arena: 'Bay Arena',
+  b_dogpatch_foundry: 'Foundry',
 };
+
+const LANDMARK_IDS = new Set([
+  'b_transamerica',
+  'b_ferry',
+  'b_showroom',
+  'b_victorian_1',
+  'b_coit_tower',
+  'b_presidio_palace',
+  'b_ggp_conservatory',
+  'b_sutro_spire',
+  'b_city_hall',
+  'b_mission_bay_arena',
+  'b_dogpatch_foundry',
+]);
 
 function buildingToPoi(b: BuildingFootprint): MapPoi | null {
   if (b.companyId) {
@@ -69,12 +90,7 @@ function buildingToPoi(b: BuildingFootprint): MapPoi | null {
       propertyId: b.propertyId,
     };
   }
-  if (
-    b.id === 'b_transamerica' ||
-    b.id === 'b_ferry' ||
-    b.id === 'b_showroom' ||
-    b.id === 'b_victorian_1'
-  ) {
+  if (LANDMARK_IDS.has(b.id)) {
     return {
       id: b.id,
       name: b.id === 'b_victorian_1' ? 'Painted Ladies' : b.name,

@@ -33,7 +33,10 @@ import {
 } from './models';
 import {
   BAY_WATERLINE_X,
+  CITY_MAX_Z,
+  CITY_MIN_X,
   getDistrictName,
+  GOLDEN_GATE_PARK_BOUNDS,
   groundHeightAt,
   NORTH_BAY_WATERLINE_Z,
   PLAYER_SPAWN,
@@ -517,7 +520,7 @@ export class SanFranciscoEngine {
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(58, w / h, 0.2, 420);
+    this.camera = new THREE.PerspectiveCamera(58, w / h, 0.2, 680);
     this.postFx = new WantedPostFxController(
       this.renderer,
       this.scene,
@@ -579,6 +582,7 @@ export class SanFranciscoEngine {
       this.sunLight.shadow.normalBias = 0.025;
     }
     this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
 
     // Cool Bay Rim Backlight to separate skyscraper silhouettes
     this.rimLight = new THREE.DirectionalLight(0x7cc4fa, 0.55);
@@ -588,7 +592,7 @@ export class SanFranciscoEngine {
 
   private buildSanFranciscoWorld(): void {
     // 1. Dynamic Procedural Sky Dome Gradient Shader (smoothly blends across Clear / Fog / Rain)
-    const skyGeo = new THREE.SphereGeometry(360, 24, 14);
+    const skyGeo = new THREE.SphereGeometry(560, 24, 14);
     this.skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       fog: false,
@@ -624,14 +628,18 @@ export class SanFranciscoEngine {
     const skyMesh = new THREE.Mesh(skyGeo, this.skyMat);
     this.scene.add(skyMesh);
 
-    // 2. Sculpted San Francisco Peninsula Terrain Mesh
-    const terrainGeo = new THREE.PlaneGeometry(240, 240, 48, 48);
+    // 2. Sculpted San Francisco Peninsula Terrain Mesh covering expanded West / North / South districts
+    const terrainCenterX = (CITY_MIN_X + BAY_WATERLINE_X) * 0.5;
+    const terrainCenterZ = (NORTH_BAY_WATERLINE_Z + CITY_MAX_Z) * 0.5;
+    const terrainW = BAY_WATERLINE_X - CITY_MIN_X + 100;
+    const terrainH = CITY_MAX_Z - NORTH_BAY_WATERLINE_Z + 110;
+    const terrainGeo = new THREE.PlaneGeometry(terrainW, terrainH, 72, 88);
     terrainGeo.rotateX(-Math.PI / 2);
     const pos = terrainGeo.attributes.position;
     for (let i = 0; i < pos.count; i++) {
-      const vx = pos.getX(i);
-      const vz = pos.getZ(i);
-      pos.setY(i, groundHeightAt(vx, vz));
+      const vx = pos.getX(i) + terrainCenterX;
+      const vz = pos.getZ(i) + terrainCenterZ;
+      pos.setXYZ(i, vx, groundHeightAt(vx, vz), vz);
     }
     terrainGeo.computeVertexNormals();
     const terrainMat = new THREE.MeshStandardMaterial({
@@ -644,8 +652,35 @@ export class SanFranciscoEngine {
     terrain.receiveShadow = true;
     this.scene.add(terrain);
 
-    // 3. San Francisco Bay Water (extending seamlessly toward horizon fog)
-    const waterGeo = new THREE.PlaneGeometry(760, 760, 1, 1);
+    // 2b. Golden Gate Park Emerald Meadow turf overlay
+    const ggpW = GOLDEN_GATE_PARK_BOUNDS.maxX - GOLDEN_GATE_PARK_BOUNDS.minX;
+    const ggpD = GOLDEN_GATE_PARK_BOUNDS.maxZ - GOLDEN_GATE_PARK_BOUNDS.minZ;
+    const ggpCx = (GOLDEN_GATE_PARK_BOUNDS.minX + GOLDEN_GATE_PARK_BOUNDS.maxX) * 0.5;
+    const ggpCz = (GOLDEN_GATE_PARK_BOUNDS.minZ + GOLDEN_GATE_PARK_BOUNDS.maxZ) * 0.5;
+    const ggpGeo = new THREE.PlaneGeometry(ggpW, ggpD, 12, 12);
+    ggpGeo.rotateX(-Math.PI / 2);
+    const ggpPos = ggpGeo.attributes.position;
+    for (let i = 0; i < ggpPos.count; i++) {
+      const vx = ggpPos.getX(i) + ggpCx;
+      const vz = ggpPos.getZ(i) + ggpCz;
+      ggpPos.setXYZ(i, vx, groundHeightAt(vx, vz) + 0.035, vz);
+    }
+    ggpGeo.computeVertexNormals();
+    const ggpMesh = new THREE.Mesh(
+      ggpGeo,
+      new THREE.MeshStandardMaterial({
+        color: 0x3b6a42,
+        roughness: 0.94,
+        metalness: 0.01,
+        polygonOffset: true,
+        polygonOffsetFactor: -0.5,
+      }),
+    );
+    ggpMesh.receiveShadow = true;
+    this.scene.add(ggpMesh);
+
+    // 3. San Francisco Bay & Pacific Water (extending seamlessly toward horizon fog)
+    const waterGeo = new THREE.PlaneGeometry(1180, 1180, 1, 1);
     waterGeo.rotateX(-Math.PI / 2);
     const waterMat = new THREE.MeshPhysicalMaterial({
       color: 0x1e4d6b,
@@ -655,28 +690,38 @@ export class SanFranciscoEngine {
       clearcoatRoughness: 0.15,
     });
     this.waterMesh = new THREE.Mesh(waterGeo, waterMat);
-    this.waterMesh.position.set(80, -0.75, -80);
+    this.waterMesh.position.set(20, -0.75, 0);
     this.scene.add(this.waterMesh);
 
-    // 4. Embarcadero Seawall Promenade Guardrail
+    // 4. Embarcadero, Marina, Great Highway & Southern Perimeter Seawalls / Guardrails
     const seawallMat = new THREE.MeshStandardMaterial({ color: 0x737b84, roughness: 0.85 });
-    const eastWall = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.2, 180), seawallMat);
-    eastWall.position.set(BAY_WATERLINE_X - 0.5, 0.0, 5);
-    const northWall = new THREE.Mesh(new THREE.BoxGeometry(160, 2.2, 2.2), seawallMat);
-    northWall.position.set(-10, 0.0, NORTH_BAY_WATERLINE_Z + 1.5);
-    this.scene.add(eastWall, northWall);
+    const nsSpan = CITY_MAX_Z - NORTH_BAY_WATERLINE_Z + 6;
+    const ewSpan = BAY_WATERLINE_X - CITY_MIN_X + 6;
+    const midZ = (NORTH_BAY_WATERLINE_Z + CITY_MAX_Z) * 0.5;
+    const midX = (CITY_MIN_X + BAY_WATERLINE_X) * 0.5;
 
-    // 5. Distant Marin Headlands Natural Silhouette across the Golden Gate
+    const eastWall = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.2, nsSpan), seawallMat);
+    eastWall.position.set(BAY_WATERLINE_X - 0.5, 0.0, midZ);
+    const westWall = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.2, nsSpan), seawallMat);
+    westWall.position.set(CITY_MIN_X + 0.5, 0.0, midZ);
+    const northWall = new THREE.Mesh(new THREE.BoxGeometry(ewSpan, 2.2, 2.2), seawallMat);
+    northWall.position.set(midX, 0.0, NORTH_BAY_WATERLINE_Z + 1.5);
+    const southWall = new THREE.Mesh(new THREE.BoxGeometry(ewSpan, 2.2, 2.2), seawallMat);
+    southWall.position.set(midX, 0.0, CITY_MAX_Z - 0.5);
+    this.scene.add(eastWall, westWall, northWall, southWall);
+
+    // 5. Distant Marin Headlands & Coastal Natural Silhouettes across the Golden Gate & East Bay
     const headlandMat = new THREE.MeshStandardMaterial({
       color: 0x5c685e,
       roughness: 0.94,
       metalness: 0.02,
     });
     const ridgeCoords: [number, number, number, number, number][] = [
-      [-115, -210, 130, 38, 65],
-      [15, -225, 160, 48, 70],
-      [145, -215, 140, 32, 65],
-      [-160, -10, 55, 24, 180], // Western Twin Peaks natural hillside boundary
+      [-155, -250, 150, 44, 70],
+      [-15, -268, 175, 54, 75],
+      [135, -252, 150, 36, 70],
+      [185, 25, 68, 28, 240], // East Bay Hills silhouette across the water
+      [-248, 35, 64, 24, 210], // Coastal Pacific headland silhouette
     ];
     for (const [rx, rz, rw, rh, rd] of ridgeCoords) {
       const hill = new THREE.Mesh(new THREE.ConeGeometry(rw * 0.65, rh, 7), headlandMat);
@@ -687,7 +732,7 @@ export class SanFranciscoEngine {
 
     // 6. Iconic Golden Gate Bridge across the Northern Bay
     const ggBridge = createGoldenGateBridge();
-    ggBridge.position.set(-8, -0.5, -148);
+    ggBridge.position.set(-28, -0.5, -188);
     ggBridge.rotation.y = 0.08;
     this.scene.add(ggBridge);
 
@@ -697,8 +742,8 @@ export class SanFranciscoEngine {
       const dz = road.z2 - road.z1;
       const len = Math.hypot(dx, dz);
       const isNS = Math.abs(dz) > Math.abs(dx);
-      const segments = Math.max(8, Math.round(len / 8));
-      const geo = new THREE.PlaneGeometry(road.width, len, 1, segments);
+      const segments = Math.max(16, Math.round(len / 4));
+      const geo = new THREE.PlaneGeometry(road.width, len, 3, segments);
       geo.rotateX(-Math.PI / 2);
 
       const cx = (road.x1 + road.x2) * 0.5;
@@ -711,7 +756,7 @@ export class SanFranciscoEngine {
         const lz = rPos.getZ(i);
         const wx = cx + lx * Math.cos(angle) - lz * Math.sin(angle);
         const wz = cz + lx * Math.sin(angle) + lz * Math.cos(angle);
-        const offset = isNS ? 0.06 : 0.085; // Stagger NS vs EW intersections cleanly
+        const offset = isNS ? 0.14 : 0.175; // Stagger NS vs EW intersections cleanly over hill crests
         rPos.setY(i, groundHeightAt(wx, wz) + offset);
       }
       geo.computeVertexNormals();
@@ -753,20 +798,51 @@ export class SanFranciscoEngine {
       }
     }
 
-    // 9. Instanced SF Embarcadero Palm Trees & Street Cypresses (Zero draw call bloat)
+    // 9. Instanced SF Embarcadero Palm Trees, Street Cypresses & Golden Gate Park Pines (Zero draw call bloat)
     const treeCoords: [number, number][] = [];
-    for (let z = -68; z <= 76; z += 14) {
+    for (let z = -104; z <= 186; z += 18) {
       treeCoords.push([61.5, z]); // Embarcadero iconic palm boulevard
       treeCoords.push([46.5, z]);
     }
-    for (let z = -54; z <= 70; z += 18) {
+    for (let z = -92; z <= 180; z += 22) {
       treeCoords.push([11, z]);
       treeCoords.push([25, z]);
       treeCoords.push([-25, z]);
+      treeCoords.push([-61, z]);
+      treeCoords.push([-97, z]);
+      treeCoords.push([-133, z]);
+      treeCoords.push([-169, z]);
     }
-    // Filter out trees that fall inside buildings
+    // Lush Golden Gate Park tree groves around the Conservatory & de Young Tower
+    for (let gx = -152; gx <= -100; gx += 13) {
+      for (let gz = -50; gz <= -2; gz += 12) {
+        if (Math.abs(gx + 108) < 12 && Math.abs(gz + 8) < 10) continue;
+        if (Math.abs(gx + 144) < 10 && Math.abs(gz + 8) < 10) continue;
+        if (Math.abs(gz + 26) < 7 || Math.abs(gx + 126) < 7) continue; // Keep streets clear
+        treeCoords.push([gx + ((gz % 7) - 3) * 0.4, gz]);
+      }
+    }
+    // Filter out trees that fall inside buildings or road asphalt corridors
+    const isNearRoad = (px: number, pz: number, clearance: number): boolean => {
+      for (const road of SF_ROADS) {
+        const isNS = Math.abs(road.x1 - road.x2) < 0.01;
+        const hw = road.width * 0.5 + clearance;
+        if (isNS) {
+          if (Math.abs(px - road.x1) < hw && pz >= Math.min(road.z1, road.z2) - clearance && pz <= Math.max(road.z1, road.z2) + clearance) {
+            return true;
+          }
+        } else {
+          if (Math.abs(pz - road.z1) < hw && px >= Math.min(road.x1, road.x2) - clearance && px <= Math.max(road.x1, road.x2) + clearance) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
     const validTrees = treeCoords.filter(([tx, tz]) => {
-      const check = resolveWorldCollisions(tx, tz, 1.4);
+      if (isNearRoad(tx, tz, 1.0)) return false;
+      const check = resolveWorldCollisions(tx, tz, 1.5);
       return !check.collided;
     });
 
@@ -801,11 +877,14 @@ export class SanFranciscoEngine {
     canopyInst.computeBoundingSphere();
     this.scene.add(trunkInst, canopyInst);
 
-    // 10. Instanced SF Street Lamps along Market & Embarcadero
+    // 10. Instanced SF Street Lamps along sidewalk curbs across expanded Avenues & Boulevards
     const lampCoords: [number, number][] = [];
-    for (let z = -60; z <= 74; z += 22) {
-      lampCoords.push([12, z], [24, z], [48, z], [-12, z]);
+    for (let z = -102; z <= 184; z += 26) {
+      lampCoords.push([-155, z], [-119, z], [-83, z], [-47, z], [-12, z], [11.4, z], [24.6, z], [47.2, z]);
     }
+    const validLamps = lampCoords.filter(
+      ([lx, lz]) => !isNearRoad(lx, lz, 0.35) && !resolveWorldCollisions(lx, lz, 0.9).collided,
+    );
     const poleGeo = new THREE.CylinderGeometry(0.08, 0.12, 6.2, 6);
     const poleMat = new THREE.MeshStandardMaterial({ color: 0x262c34, roughness: 0.4, metalness: 0.8 });
     const bulbGeo = new THREE.SphereGeometry(0.28, 8, 8);
@@ -814,9 +893,9 @@ export class SanFranciscoEngine {
       emissive: 0xfbbf24,
       emissiveIntensity: 1.1,
     });
-    const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, lampCoords.length);
-    const bulbInst = new THREE.InstancedMesh(bulbGeo, this.lampBulbMat, lampCoords.length);
-    lampCoords.forEach(([lx, lz], i) => {
+    const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, validLamps.length);
+    const bulbInst = new THREE.InstancedMesh(bulbGeo, this.lampBulbMat, validLamps.length);
+    validLamps.forEach(([lx, lz], i) => {
       const ly = groundHeightAt(lx, lz);
       _quat.identity();
       _scale.set(1, 1, 1);
@@ -1138,7 +1217,7 @@ export class SanFranciscoEngine {
       });
     }
 
-    // Ambient San Francisco pedestrians walking sidewalks
+    // Ambient San Francisco pedestrians walking sidewalks across expanded neighborhoods
     const pedColors = [0x3b82f6, 0xe11d48, 0x059669, 0xd97706, 0x6366f1, 0x475569];
     const pedSpawns: [number, number, 'x' | 'z', 1 | -1][] = [
       [11.5, -18, 'z', 1],
@@ -1151,6 +1230,18 @@ export class SanFranciscoEngine {
       [-20, 4.2, 'x', -1],
       [23.5, 19.5, 'z', -1],
       [-11.5, 22, 'z', -1],
+      [-96, -18, 'z', 1],     // Golden Gate Park stroller
+      [-120, -20, 'x', 1],    // GGP Conservatory path
+      [-120, -92, 'x', -1],   // Presidio Reserve
+      [-60, -92, 'x', 1],     // Marina Bayfront
+      [-132, 38, 'z', 1],     // Twin Peaks ridge walker
+      [-84, 52, 'x', -1],     // Haight / Mission border
+      [12, 110, 'z', 1],      // Mission Bay biotech plaza
+      [24, 146, 'z', -1],     // Mission Bay Arena crowd
+      [-24, 134, 'z', 1],     // Dogpatch artisan walk
+      [-58, 146, 'x', 1],     // Dogpatch / 20th St
+      [-156, 110, 'z', 1],    // Outer Sunset avenue
+      [-156, 16, 'z', -1],    // Ocean corridor runner
     ];
     const umbrellaColors = [0xdc2626, 0x0284c7, 0xd97706, 0x1e293b, 0x059669, 0x7c3aed];
     const shaftGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.92, 6);
@@ -1168,6 +1259,18 @@ export class SanFranciscoEngine {
       'Bay Area Founder',
       'Market St Barista',
       'SoMa Designer',
+      'Park Botanist',
+      'Conservatory Visitor',
+      'Presidio Trail Runner',
+      'Marina Sailor',
+      'Twin Peaks Hiker',
+      'Haight Vintage Curator',
+      'Mission Bay Researcher',
+      'Arena Concertgoer',
+      'Dogpatch Maker',
+      'Potrero Architect',
+      'Sunset Surfer',
+      'Ocean Beach Runner',
     ];
 
     pedSpawns.forEach(([px, pz, axis, dir], idx) => {
@@ -1221,10 +1324,12 @@ export class SanFranciscoEngine {
   }
 
   private buildPolicePatrols(): void {
-    // 2 SFPD Interceptor Cruisers patrolling SF corridors (switch to active pursuit at Wanted 1+)
+    // 4 SFPD Interceptor Cruisers patrolling SF corridors across the expanded city
     const cruiserSpecs: Array<{ id: string; x: number; z: number; axis: 'x' | 'z'; dir: 1 | -1 }> = [
       { id: 'sfpd_cruiser_1', x: 18, z: -38, axis: 'z', dir: 1 },
       { id: 'sfpd_cruiser_2', x: -18, z: 42, axis: 'z', dir: -1 },
+      { id: 'sfpd_cruiser_3', x: -90, z: -26, axis: 'x', dir: 1 },
+      { id: 'sfpd_cruiser_4', x: -54, z: 122, axis: 'z', dir: -1 },
     ];
     for (const cs of cruiserSpecs) {
       const rig = createPoliceCruiserRig(this.textures.contactShadowMap);
@@ -3362,10 +3467,18 @@ export class SanFranciscoEngine {
     this.photoCamPos.y += (-sinP * fwd + vert) * speed;
     this.photoCamPos.z += (-cosY * cosP * fwd - sinY * strafe) * speed;
 
+    const focusX = this.phase === 'title' ? 0 : this.droneActive ? this.droneX : this.px;
+    const focusZ = this.phase === 'title' ? -10 : this.droneActive ? this.droneZ : this.pz;
+    const snapX = Math.round(focusX * 0.5) * 2;
+    const snapZ = Math.round(focusZ * 0.5) * 2;
+    this.sunLight.position.set(snapX - 95, 115, snapZ + 70);
+    this.sunLight.target.position.set(snapX, 0, snapZ);
+    this.sunLight.target.updateMatrixWorld();
+
     const minFloor = groundHeightAt(this.photoCamPos.x, this.photoCamPos.z) + 0.55;
-    this.photoCamPos.y = THREE.MathUtils.clamp(this.photoCamPos.y, minFloor, 95);
-    this.photoCamPos.x = THREE.MathUtils.clamp(this.photoCamPos.x, -110, 110);
-    this.photoCamPos.z = THREE.MathUtils.clamp(this.photoCamPos.z, -120, 110);
+    this.photoCamPos.y = THREE.MathUtils.clamp(this.photoCamPos.y, minFloor, 115);
+    this.photoCamPos.x = THREE.MathUtils.clamp(this.photoCamPos.x, CITY_MIN_X - 24, BAY_WATERLINE_X + 44);
+    this.photoCamPos.z = THREE.MathUtils.clamp(this.photoCamPos.z, NORTH_BAY_WATERLINE_Z - 32, CITY_MAX_Z + 24);
 
     this.camera.position.copy(this.photoCamPos);
     _v1.set(
@@ -3411,8 +3524,17 @@ export class SanFranciscoEngine {
       return;
     }
 
-    // Smoothly advance San Francisco procedural weather (lighting, fog, wet roads, rain)
+    // Smoothly advance San Francisco procedural weather (lighting, fog, wet roads, rain) & track directional shadow frustum
     this.updateWeather(dt);
+    if (!this.isSoftwareGl) {
+      const focusX = this.phase === 'title' ? 0 : this.droneActive ? this.droneX : this.px;
+      const focusZ = this.phase === 'title' ? -10 : this.droneActive ? this.droneZ : this.pz;
+      const snapX = Math.round(focusX * 0.5) * 2;
+      const snapZ = Math.round(focusZ * 0.5) * 2;
+      this.sunLight.position.set(snapX - 95, 115, snapZ + 70);
+      this.sunLight.target.position.set(snapX, 0, snapZ);
+      this.sunLight.target.updateMatrixWorld();
+    }
 
     // Gentle bay water animation & pulsing entrance beacons
     this.waterMesh.position.y = -0.75 + Math.sin(this.elapsed * 1.1) * 0.08;
@@ -4268,13 +4390,13 @@ export class SanFranciscoEngine {
         const move = p.speed * pedSpeedMult * fleeMult * dt;
         if (p.axis === 'z') {
           p.z += p.dir * move;
-          if (p.z > 76 || p.z < -68) {
+          if (p.z > CITY_MAX_Z - 14 || p.z < NORTH_BAY_WATERLINE_Z + 14) {
             p.dir = (p.dir * -1) as 1 | -1;
           }
           p.yaw = p.dir > 0 ? 0 : Math.PI;
         } else {
           p.x += p.dir * move;
-          if (p.x > 55 || p.x < -68) {
+          if (p.x > BAY_WATERLINE_X - 12 || p.x < CITY_MIN_X + 12) {
             p.dir = (p.dir * -1) as 1 | -1;
           }
           p.yaw = p.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
@@ -4833,13 +4955,13 @@ export class SanFranciscoEngine {
         const cruiseSpeed = 8.8 * trafficWeatherMult;
         if (c.patrolAxis === 'z') {
           c.z += c.patrolDir * cruiseSpeed * dt;
-          if (c.z > 76) c.patrolDir = -1;
-          if (c.z < -62) c.patrolDir = 1;
+          if (c.z > CITY_MAX_Z - 14) c.patrolDir = -1;
+          if (c.z < NORTH_BAY_WATERLINE_Z + 16) c.patrolDir = 1;
           c.yaw = c.patrolDir > 0 ? 0 : Math.PI;
         } else {
           c.x += c.patrolDir * cruiseSpeed * dt;
-          if (c.x > 54) c.patrolDir = -1;
-          if (c.x < -64) c.patrolDir = 1;
+          if (c.x > BAY_WATERLINE_X - 14) c.patrolDir = -1;
+          if (c.x < CITY_MIN_X + 16) c.patrolDir = 1;
           c.yaw = c.patrolDir > 0 ? Math.PI / 2 : -Math.PI / 2;
         }
         c.speed = cruiseSpeed;
